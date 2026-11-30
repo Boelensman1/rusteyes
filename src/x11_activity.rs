@@ -4,6 +4,7 @@ use crate::backend::{
     BackendEventSender, BackendWait, RuntimeEvent, wait_for_command_or_timeout,
 };
 use crate::config::{LockConfig, WarningColor};
+use crate::linux_camera::CameraProbe;
 use crate::lock_command::{LockCommand, LockCommandError, start_lock_command};
 use crate::scheduler::ScheduledBreak;
 use crate::x11_overlay::{X11Overlay, X11OverlayError, X11PreBreakWarning, X11Screen};
@@ -32,6 +33,7 @@ pub(crate) struct X11ActivityBackend {
     pending_break: Option<PendingBreakStart>,
     pre_break_warning: Option<X11PreBreakWarning>,
     last_activity_sample_at: Option<Instant>,
+    camera: CameraProbe,
     lock_command: LockCommand,
 }
 
@@ -54,6 +56,7 @@ impl X11ActivityBackend {
             pending_break: None,
             pre_break_warning: None,
             last_activity_sample_at: None,
+            camera: CameraProbe::default(),
             lock_command: LockCommand::from(lock_config),
         })
     }
@@ -129,7 +132,11 @@ impl X11ActivityBackend {
 
     fn sample_activity_once(&mut self) -> Result<(), X11ActivityError> {
         let sample = self.activity.sample()?;
-        self.last_activity_sample_at = Some(Instant::now());
+        let now = Instant::now();
+        self.last_activity_sample_at = Some(now);
+        if let Some(camera_in_use) = self.camera.poll(now) {
+            self.poller.observe_camera(camera_in_use);
+        }
         self.poller.queue_sample(sample);
 
         Ok(())

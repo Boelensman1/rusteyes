@@ -162,6 +162,10 @@ pub(crate) struct BreakScheduler {
     slot: usize,
     last_satisfied_slots: BTreeMap<String, usize>,
     state: SchedulerState,
+    /// Paused while the user is in a call: active time stops counting and no
+    /// scheduled break comes due, but partial progress is kept. A break that is
+    /// already pending is unaffected, and manual breaks still start.
+    paused: bool,
 }
 
 impl BreakScheduler {
@@ -175,7 +179,12 @@ impl BreakScheduler {
             slot: 0,
             last_satisfied_slots,
             state: SchedulerState::Ready,
+            paused: false,
         }
+    }
+
+    pub(crate) const fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
     }
 
     pub(crate) const fn after_active(&self) -> Duration {
@@ -205,7 +214,7 @@ impl BreakScheduler {
     }
 
     pub(crate) fn upcoming_scheduled_break(&self) -> Option<UpcomingScheduledBreak> {
-        if self.state != SchedulerState::Ready {
+        if self.paused || self.state != SchedulerState::Ready {
             return None;
         }
 
@@ -259,7 +268,7 @@ impl BreakScheduler {
     }
 
     pub(crate) fn advance_active(&mut self, elapsed: Duration) -> Option<ScheduledBreak> {
-        if self.state != SchedulerState::Ready {
+        if self.paused || self.state != SchedulerState::Ready {
             return None;
         }
 

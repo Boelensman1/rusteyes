@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tracing::{trace, warn};
+use tracing::{info, trace, warn};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn run() -> Result<(), crate::Error> {
@@ -170,6 +170,8 @@ struct DaemonRuntime<'a> {
     sync_event_receiver: Option<flume::Receiver<SyncTransportEvent>>,
     sync_broadcaster: &'a dyn SyncEventBroadcaster,
     ui: RuntimeUi,
+    /// A camera is in use, which means a call: scheduled breaks pause.
+    in_call: bool,
     combined_activity: CombinedActivity,
     active_time_idle_reset: IdleReset,
     break_count_idle_reset: IdleReset,
@@ -203,6 +205,7 @@ impl<'a> DaemonRuntime<'a> {
             sync_event_receiver: sync_runtime.event_receiver,
             sync_broadcaster: sync_runtime.broadcaster,
             ui,
+            in_call: false,
             combined_activity: CombinedActivity::default(),
             active_time_idle_reset,
             break_count_idle_reset,
@@ -299,6 +302,10 @@ impl<'a> DaemonRuntime<'a> {
             }
             RuntimeEvent::StartManualBreak(name) => {
                 self.start_manual_break(&name, SyncPropagation::Broadcast)
+            }
+            RuntimeEvent::CameraInUse(in_use) => {
+                self.set_in_call(in_use);
+                true
             }
             RuntimeEvent::Shutdown => {
                 self.clear_pre_break_notice();
@@ -456,10 +463,14 @@ impl<'a> DaemonRuntime<'a> {
         break_start_propagation: SyncPropagation,
     ) -> bool {
         self.reset_idle_tracking();
-        self.broadcast_if_needed(
-            active_time_propagation,
-            &SyncEvent::ActiveTimeElapsed { elapsed },
-        );
+        // Activity during a call does not count toward breaks here, so it is
+        // not handed to peers to count there either.
+        if !self.in_call {
+            self.broadcast_if_needed(
+                active_time_propagation,
+                &SyncEvent::ActiveTimeElapsed { elapsed },
+            );
+        }
 
         // Once the pre-break countdown is showing, it runs on wall-clock time
         // (see `advance_wall_clock`), so activity no longer moves it.
@@ -505,6 +516,27 @@ impl<'a> DaemonRuntime<'a> {
             self.scheduler.reset_active_time();
             self.clear_pre_break_notice();
             self.update_status_display();
+        }
+    }
+
+    /// Pauses scheduled breaks while a call is going on. Partial active time
+    /// is kept, so the countdown picks up where it left off after the call. A
+    /// break already on screen is left to finish.
+    fn set_in_call(&mut self, in_call: bool) {
+        if self.in_call == in_call {
+            return;
+        }
+
+        self.in_call = in_call;
+        self.scheduler.set_paused(in_call);
+        if in_call {
+            info!("camera in use; pausing breaks during the call");
+            self.clear_pre_break_notice();
+            self.update_status_display();
+        } else {
+            info!("camera off; resuming breaks");
+            self.update_status_display();
+            self.notify_upcoming_break();
         }
     }
 
@@ -651,6 +683,16 @@ impl<'a> DaemonRuntime<'a> {
             return true;
         }
         let position = scheduler_position_from_sync(position);
+
+        // A peer's break is not shown during a call here. Its scheduler
+        // position is still adopted, so this machine does not repeat it later.
+        if self.in_call && self.current_break.is_none() {
+            trace!(peer_id = %peer_id, break_name = %name, "skipping synced break during call");
+            if self.scheduler.merge_synced_position(position) {
+                self.update_status_display();
+            }
+            return true;
+        }
 
         let Some(current) = self.current_break.clone() else {
             return self.start_synced_break(
@@ -936,12 +978,16 @@ impl<'a> DaemonRuntime<'a> {
     }
 
     fn update_status_display(&mut self) {
-        let status = self.scheduler.upcoming_scheduled_break().map(|upcoming| {
-            StatusDisplay::UpcomingBreak {
-                break_name: upcoming.scheduled_break.name,
-                starts_after: upcoming.starts_after,
-            }
-        });
+        let status = if self.in_call {
+            Some(StatusDisplay::InCall)
+        } else {
+            self.scheduler
+                .upcoming_scheduled_break()
+                .map(|upcoming| StatusDisplay::UpcomingBreak {
+                    break_name: upcoming.scheduled_break.name,
+                    starts_after: upcoming.starts_after,
+                })
+        };
 
         if let Some(status) = status
             && self.displayed_status.as_ref() != Some(&status)

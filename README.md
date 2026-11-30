@@ -28,6 +28,10 @@ finishes, shows a pre-break countdown in the center of every screen, and
 exposes tray controls for manual breaks and quit. RustEyes cannot be
 disabled.
 
+While a camera is in use, RustEyes treats it as a call and pauses scheduled
+breaks; the countdown resumes where it left off when the camera turns off.
+Manual breaks still work during a call.
+
 For a short manual X11 break cycle:
 
 ```sh

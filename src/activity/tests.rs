@@ -278,3 +278,20 @@ fn break_deadline_backwards_clock_jump_clamps_remaining() {
     assert_eq!(deadline.remaining_at(jumped_back), duration);
     assert!(!deadline.is_finished_at(jumped_back));
 }
+
+#[test]
+fn camera_changes_queue_events_only_on_change() {
+    let mut poller = ActivityPoller::new(Duration::from_secs(1));
+
+    poller.observe_camera(false);
+    assert_eq!(poller.next_event(), None);
+
+    poller.observe_camera(true);
+    poller.observe_camera(true);
+    assert_eq!(poller.next_event(), Some(RuntimeEvent::CameraInUse(true)));
+    assert_eq!(poller.next_event(), None);
+
+    poller.observe_camera(false);
+    assert_eq!(poller.next_event(), Some(RuntimeEvent::CameraInUse(false)));
+    assert_eq!(poller.next_event(), None);
+}

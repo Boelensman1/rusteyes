@@ -3,6 +3,8 @@ use std::fmt;
 mod activity;
 mod backend;
 pub(crate) mod config;
+#[cfg(target_os = "linux")]
+mod linux_camera;
 mod lock_command;
 
 #[cfg(target_os = "macos")]

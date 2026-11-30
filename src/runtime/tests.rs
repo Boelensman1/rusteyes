@@ -2647,3 +2647,158 @@ fn manual_break(name: &str, duration_secs: u64) -> ScheduledBreak {
         autolock: name == "long",
     }
 }
+
+#[test]
+fn call_pauses_breaks_and_keeps_partial_active_time() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(6))),
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100))),
+            // The pre-break countdown resumes at 4s and runs on wall-clock time.
+            backend_input(RuntimeEvent::CameraInUse(false)),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(3))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands(&commands),
+        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
+    );
+    Ok(())
+}
+
+#[test]
+fn call_clears_pre_break_warning_and_shows_in_call_status() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (backend, commands) = test_backend();
+    let (ui, ui_commands) = recording_ui();
+
+    run_config_with_inputs_and_ui(
+        test_config(),
+        backend,
+        ui,
+        [
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            backend_input(RuntimeEvent::IdleTimeElapsed(Duration::from_secs(30))),
+            backend_input(RuntimeEvent::CameraInUse(false)),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands_with_warnings(&commands),
+        vec![
+            show_pre_break_warning(Duration::from_secs(5)),
+            BackendCommand::ClearPreBreakWarning,
+            show_pre_break_warning(Duration::from_secs(5)),
+        ]
+    );
+    assert_eq!(
+        received_ui_commands(&ui_commands),
+        vec![
+            upcoming_break_status("short", Duration::from_secs(5)),
+            UiCommand::UpdateStatus(StatusDisplay::InCall),
+            upcoming_break_status("short", Duration::from_secs(5)),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn call_lets_a_break_on_screen_finish() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            backend_input(RuntimeEvent::BreakFinished),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands(&commands),
+        vec![
+            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
+            BackendCommand::FinishBreak { lock_after: false },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_break_still_starts_during_call() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            ui_input(RuntimeEvent::StartManualBreak(String::from("short"))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands(&commands),
+        vec![BackendCommand::StartBreak(manual_break("short", 20))]
+    );
+    Ok(())
+}
+
+#[test]
+fn activity_during_call_is_not_broadcast_to_sync_peers() -> Result<(), Box<dyn std::error::Error>> {
+    let sync_broadcaster = RecordingSyncBroadcaster::default();
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs_and_sync_broadcaster(
+        test_config(),
+        backend,
+        &sync_broadcaster,
+        [
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+            sync_input(remote_active_time(Duration::from_secs(10))?),
+        ],
+    )?;
+
+    assert!(received_commands(&commands).is_empty());
+    assert!(sync_broadcaster.events().is_empty());
+    Ok(())
+}
+
+#[test]
+fn synced_break_during_call_is_skipped_but_its_slot_is_adopted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            sync_input(incoming_break(
+                "short",
+                &break_message("short"),
+                TEST_NOW_MS,
+            )?),
+            backend_input(RuntimeEvent::CameraInUse(false)),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands(&commands),
+        vec![BackendCommand::StartBreak(scheduled_break("long", 2, 300))]
+    );
+    Ok(())
+}

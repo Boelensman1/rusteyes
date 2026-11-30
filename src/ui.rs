@@ -44,6 +44,7 @@ pub(crate) enum StatusDisplay {
         break_name: String,
         starts_after: Duration,
     },
+    InCall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -508,6 +509,7 @@ mod app {
                 "{break_name} break in {}",
                 countdown_duration_text(*starts_after)
             ),
+            StatusDisplay::InCall => String::from("In a call, breaks paused"),
         }
     }
 
@@ -609,6 +611,10 @@ mod app {
                     starts_after: Duration::from_secs(65),
                 }),
                 "short break in 1m 5s"
+            );
+            assert_eq!(
+                status_menu_text(&StatusDisplay::InCall),
+                "In a call, breaks paused"
             );
         }
 

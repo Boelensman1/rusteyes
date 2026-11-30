@@ -1,11 +1,12 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CoreMediaIO
 import Darwin
 import Foundation
 import QuartzCore
 
-private let protocolVersion = 12
+private let protocolVersion = 13
 // Pre-break warning: a pulsing glow, in the break type's warning colour, around every display's edges plus a
 // large countdown card in the center of each display. It replaces the native
 // notification, which macOS mutes during calls. RustEyes re-sends
@@ -1111,6 +1112,7 @@ private struct ActivitySampleMessage: Encodable {
     let idleMs: UInt64
     let sessionLocked: Bool
     let lockAfterBreakRequested: Bool
+    let cameraInUse: Bool
 }
 
 private struct CommandCompleteMessage: Encodable {
@@ -1279,8 +1281,62 @@ private func handlePollActivity(overlay: BreakOverlayController) throws {
     try writeMessage(ActivitySampleMessage(
         idleMs: UInt64(idleMilliseconds),
         sessionLocked: sessionLocked,
-        lockAfterBreakRequested: lockAfterBreakRequested
+        lockAfterBreakRequested: lockAfterBreakRequested,
+        cameraInUse: isAnyCameraInUse()
     ))
+}
+
+/// Reports whether any camera is streaming to any process, which RustEyes
+/// treats as being in a call. `DeviceIsRunningSomewhere` is a CoreMediaIO
+/// hardware property, so reading it needs no camera (TCC) permission.
+private func isAnyCameraInUse() -> Bool {
+    let systemObject = CMIOObjectID(kCMIOObjectSystemObject)
+    var devicesAddress = CMIOObjectPropertyAddress(
+        mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
+        mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+        mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain)
+    )
+    var dataSize: UInt32 = 0
+    guard CMIOObjectGetPropertyDataSize(
+        systemObject, &devicesAddress, 0, nil, &dataSize
+    ) == kCMIOHardwareNoError else {
+        return false
+    }
+
+    let deviceCount = Int(dataSize) / MemoryLayout<CMIOObjectID>.size
+    guard deviceCount > 0 else {
+        return false
+    }
+    var devices = [CMIOObjectID](repeating: 0, count: deviceCount)
+    var dataUsed: UInt32 = 0
+    guard CMIOObjectGetPropertyData(
+        systemObject, &devicesAddress, 0, nil, dataSize, &dataUsed, &devices
+    ) == kCMIOHardwareNoError else {
+        return false
+    }
+
+    var runningAddress = CMIOObjectPropertyAddress(
+        mSelector: CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
+        mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeWildcard),
+        mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementWildcard)
+    )
+    for device in devices {
+        var isRunning: UInt32 = 0
+        var runningUsed: UInt32 = 0
+        let status = CMIOObjectGetPropertyData(
+            device,
+            &runningAddress,
+            0,
+            nil,
+            UInt32(MemoryLayout<UInt32>.size),
+            &runningUsed,
+            &isRunning
+        )
+        if status == kCMIOHardwareNoError && isRunning != 0 {
+            return true
+        }
+    }
+    return false
 }
 
 private func isSessionLocked() -> Bool {

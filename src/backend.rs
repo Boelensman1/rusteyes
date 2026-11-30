@@ -201,6 +201,9 @@ pub(crate) enum RuntimeEvent {
     BreakFinished,
     LockAfterCurrentBreak,
     StartManualBreak(String),
+    /// A camera turned on or off. A camera in use means a call, which pauses
+    /// scheduled breaks.
+    CameraInUse(bool),
     Shutdown,
 }
 

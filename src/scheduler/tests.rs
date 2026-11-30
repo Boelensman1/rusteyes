@@ -747,3 +747,50 @@ fn break_type_pre_break_notice_overrides_the_global_leads_sorted_longest_first()
     );
     Ok(())
 }
+
+#[test]
+fn paused_scheduler_keeps_partial_active_time() {
+    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
+
+    assert_eq!(scheduler.advance_active(Duration::from_secs(6)), None);
+    scheduler.set_paused(true);
+
+    assert_eq!(scheduler.advance_active(Duration::from_secs(100)), None);
+    assert_eq!(scheduler.upcoming_scheduled_break(), None);
+
+    scheduler.set_paused(false);
+
+    assert_eq!(scheduler.advance_active(Duration::from_secs(3)), None);
+    let first = started_break(scheduler.advance_active(Duration::from_secs(1)));
+    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
+}
+
+#[test]
+fn pausing_keeps_a_pending_break_pending() {
+    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
+
+    let first = started_break(scheduler.advance_active(Duration::from_secs(10)));
+    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
+
+    scheduler.set_paused(true);
+    assert!(scheduler.finish_break());
+    assert_eq!(scheduler.advance_active(Duration::from_secs(10)), None);
+
+    scheduler.set_paused(false);
+    let second = started_break(scheduler.advance_active(Duration::from_secs(10)));
+    assert_eq!(second.origin, BreakOrigin::Scheduled { slot: 2 });
+}
+
+#[test]
+fn manual_break_can_start_while_paused() {
+    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20), ("long", 2, 300)]));
+
+    scheduler.set_paused(true);
+
+    assert_eq!(
+        scheduler.manual_break_availability(),
+        availability(&[("long", true), ("short", true)])
+    );
+    let manual = started_break(scheduler.start_manual_break("short"));
+    assert_eq!(manual.origin, BreakOrigin::Manual);
+}

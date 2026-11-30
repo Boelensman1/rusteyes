@@ -446,6 +446,16 @@
   `disableUntilRestart`, and `enable` events are gone. Existing config files
   with `disable_presets` still load; the key is ignored with a warning. Sync
   protocol version is now 7, so peers must be upgraded together.
+- Completed `camera-call-detection`: a camera in use counts as a call and
+  pauses scheduled breaks without losing partial active time. Linux scans
+  `/proc/*/fd` for open `/dev/videoN` devices every 5 seconds; the macOS
+  helper (protocol v13) reports CoreMediaIO `DeviceIsRunningSomewhere` as
+  `cameraInUse` in each activity sample. During a call the tray shows "In a
+  call, breaks paused", the pre-break notice clears, local activity is not
+  broadcast, and synced break starts are not shown (their slot is still
+  adopted). A break already on screen finishes, and manual breaks still
+  start. Manual verification with a real camera is pending on Linux and
+  macOS, and the Swift helper change has not been compiled yet.
 - Cargo is the Rust build system; `make` is the project task runner.
 - Nix provides the reproducible development shell and package build.
 - Codex project hooks are configured to run Rust formatting after Codex edits.
@@ -694,6 +704,8 @@
 - Manual verification of per-break-type warning colours is pending on macOS
   and X11.
 - `make check` (318 tests) passes after removing disabling.
+- `make check` (334 tests) passes after adding camera call detection. The
+  macOS Rust and Swift changes were not compiled (Linux container).
 
 ## Notes
 

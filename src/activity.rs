@@ -1,7 +1,7 @@
 use crate::backend::RuntimeEvent;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
-use tracing::trace;
+use tracing::{info, trace};
 
 const NORMAL_ACTIVITY_IDLE_THRESHOLD: Duration = Duration::from_secs(10);
 
@@ -9,6 +9,7 @@ const NORMAL_ACTIVITY_IDLE_THRESHOLD: Duration = Duration::from_secs(10);
 pub(crate) struct ActivityPoller {
     poll_interval: Duration,
     last_sampled_at: Option<SystemTime>,
+    camera_in_use: bool,
     events: VecDeque<RuntimeEvent>,
 }
 
@@ -17,8 +18,22 @@ impl ActivityPoller {
         Self {
             poll_interval,
             last_sampled_at: None,
+            camera_in_use: false,
             events: VecDeque::new(),
         }
+    }
+
+    /// Records whether a camera is in use and queues a
+    /// [`RuntimeEvent::CameraInUse`] when that changes. The camera starts out
+    /// assumed off, so nothing is queued until one turns on.
+    pub(crate) fn observe_camera(&mut self, in_use: bool) {
+        if self.camera_in_use == in_use {
+            return;
+        }
+
+        self.camera_in_use = in_use;
+        info!(camera_in_use = in_use, "camera state changed");
+        self.queue_event(RuntimeEvent::CameraInUse(in_use));
     }
 
     pub(crate) const fn poll_interval(&self) -> Duration {

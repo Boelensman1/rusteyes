@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{info, trace, warn};
 
-const PROTOCOL_VERSION: u16 = 12;
+const PROTOCOL_VERSION: u16 = 13;
 const HELPER_PATH_ENV: &str = "RUSTEYES_MACOS_HELPER";
 const DEVELOPMENT_HELPER_PATH: &str = "helpers/macos-helper/.build/debug/rusteyes-macos-helper";
 const BUNDLED_HELPER_PATH_FROM_EXE: &str = "../Resources/rusteyes-macos-helper";
@@ -250,6 +250,7 @@ where
 
     fn sample_activity_once(&mut self) -> Result<(), MacOSHelperError> {
         let sample = self.session.poll_activity()?;
+        self.poller.observe_camera(sample.camera_in_use);
         self.poller.queue_sample(sample.activity);
 
         Ok(())
@@ -822,10 +823,12 @@ where
                     idle_ms,
                     session_locked,
                     lock_after_break_requested,
+                    camera_in_use,
                 } => Ok(HelperActivitySample {
                     activity: ActivitySample::new(Duration::from_millis(idle_ms)),
                     session_locked,
                     lock_after_break_requested,
+                    camera_in_use,
                 }),
                 message => Err(message),
             },
@@ -1070,6 +1073,7 @@ struct HelperActivitySample {
     activity: ActivitySample,
     session_locked: bool,
     lock_after_break_requested: bool,
+    camera_in_use: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1085,6 +1089,8 @@ enum HelperMessage {
         session_locked: bool,
         #[serde(rename = "lockAfterBreakRequested")]
         lock_after_break_requested: bool,
+        #[serde(rename = "cameraInUse", default)]
+        camera_in_use: bool,
     },
     PreflightResult {
         #[serde(rename = "accessibilityTrusted")]
@@ -1823,6 +1829,7 @@ mod tests {
                 idle_ms: 1_000,
                 session_locked: false,
                 lock_after_break_requested: false,
+                camera_in_use: false,
             }
         );
         Ok(())
@@ -1841,8 +1848,24 @@ mod tests {
                 idle_ms: 1_000,
                 session_locked: true,
                 lock_after_break_requested: false,
+                camera_in_use: false,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn activity_sample_camera_field_is_decoded() -> Result<(), Box<dyn std::error::Error>> {
+        let input = Cursor::new(
+            br#"{"type":"activitySample","idleMs":0,"sessionLocked":false,"lockAfterBreakRequested":false,"cameraInUse":true}"#.to_vec(),
+        );
+        let mut output = Vec::new();
+        let sample = {
+            let mut session = HelperSession::new(input, &mut output);
+            session.poll_activity()?
+        };
+
+        assert!(sample.camera_in_use);
         Ok(())
     }
 
@@ -1856,6 +1879,7 @@ mod tests {
                 activity: ActivitySample::new(Duration::from_secs(2)),
                 session_locked: false,
                 lock_after_break_requested: true,
+                camera_in_use: false,
             },
             observed_after(started_at, Duration::from_secs(1)),
         );
