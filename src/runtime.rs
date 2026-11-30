@@ -1,4 +1,4 @@
-use crate::backend::{BackendActor, BackendCommand, DisableRequest, RuntimeEvent};
+use crate::backend::{BackendActor, BackendCommand, RuntimeEvent};
 use crate::config::Config;
 #[cfg(target_os = "macos")]
 use crate::macos_helper::MacOSHelperBackend;
@@ -17,10 +17,6 @@ use crate::ui::{RuntimeUi, StatusDisplay, UiCommand, UiConfig, UiNotification};
 use crate::x11_activity::X11ActivityBackend;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(test)]
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,12 +28,11 @@ pub(crate) fn run() -> Result<(), crate::Error> {
     let sync_compatibility = sync_compatibility_fingerprint(&config)?;
     let Config {
         breaks,
-        disable_presets,
         lock,
         startup: _startup,
         sync,
     } = config;
-    let ui_config = UiConfig::from_config(&breaks, &disable_presets);
+    let ui_config = UiConfig::from_config(&breaks);
     let schedule = BreakSchedule::try_from(breaks)?;
     let sync_transport = SyncTransport::start(sync, sync_compatibility)?;
     let backend = X11ActivityBackend::spawn(lock)?;
@@ -53,12 +48,11 @@ pub(crate) fn run() -> Result<(), crate::Error> {
     let sync_compatibility = sync_compatibility_fingerprint(&config)?;
     let Config {
         breaks,
-        disable_presets,
         lock,
         startup: _startup,
         sync,
     } = config;
-    let ui_config = UiConfig::from_config(&breaks, &disable_presets);
+    let ui_config = UiConfig::from_config(&breaks);
     let schedule = BreakSchedule::try_from(breaks)?;
     let sync_transport = SyncTransport::start(sync, sync_compatibility)?;
     let backend = MacOSHelperBackend::spawn(lock)?;
@@ -126,13 +120,6 @@ fn run_with_event_sources(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DisableMode {
-    Enabled,
-    Timed { ends_at_ms: u64 },
-    UntilRestart,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyncPropagation {
     Broadcast,
     Suppress,
@@ -160,8 +147,6 @@ enum Clock {
     System,
     #[cfg(test)]
     Fixed(u64),
-    #[cfg(test)]
-    Shared(Arc<AtomicU64>),
 }
 
 impl Clock {
@@ -174,14 +159,8 @@ impl Clock {
                 .unwrap_or(0),
             #[cfg(test)]
             Self::Fixed(millis) => *millis,
-            #[cfg(test)]
-            Self::Shared(millis) => millis.load(AtomicOrdering::Relaxed),
         }
     }
-}
-
-fn duration_millis_u64(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 struct DaemonRuntime<'a> {
@@ -191,7 +170,6 @@ struct DaemonRuntime<'a> {
     sync_event_receiver: Option<flume::Receiver<SyncTransportEvent>>,
     sync_broadcaster: &'a dyn SyncEventBroadcaster,
     ui: RuntimeUi,
-    disable_mode: DisableMode,
     combined_activity: CombinedActivity,
     active_time_idle_reset: IdleReset,
     break_count_idle_reset: IdleReset,
@@ -225,7 +203,6 @@ impl<'a> DaemonRuntime<'a> {
             sync_event_receiver: sync_runtime.event_receiver,
             sync_broadcaster: sync_runtime.broadcaster,
             ui,
-            disable_mode: DisableMode::Enabled,
             combined_activity: CombinedActivity::default(),
             active_time_idle_reset,
             break_count_idle_reset,
@@ -305,37 +282,29 @@ impl<'a> DaemonRuntime<'a> {
 
     fn handle_event(&mut self, event: RuntimeEvent) -> bool {
         match event {
-            RuntimeEvent::ActiveTimeElapsed(elapsed) => {
-                return self.observe_active(
-                    elapsed,
-                    SyncPropagation::Broadcast,
-                    SyncPropagation::Broadcast,
-                );
+            RuntimeEvent::ActiveTimeElapsed(elapsed) => self.observe_active(
+                elapsed,
+                SyncPropagation::Broadcast,
+                SyncPropagation::Broadcast,
+            ),
+            RuntimeEvent::IdleTimeElapsed(elapsed) => {
+                self.advance_idle(elapsed);
+                true
             }
-            RuntimeEvent::IdleTimeElapsed(elapsed) => self.advance_idle(elapsed),
-            RuntimeEvent::WallClockElapsed(elapsed) => return self.advance_wall_clock(elapsed),
-            RuntimeEvent::BreakStartFailed => return self.break_start_failed(),
-            RuntimeEvent::BreakFinished => return self.finish_break(),
+            RuntimeEvent::WallClockElapsed(elapsed) => self.advance_wall_clock(elapsed),
+            RuntimeEvent::BreakStartFailed => self.break_start_failed(),
+            RuntimeEvent::BreakFinished => self.finish_break(),
             RuntimeEvent::LockAfterCurrentBreak => {
-                return self.request_lock_after_current_break(SyncPropagation::Broadcast);
+                self.request_lock_after_current_break(SyncPropagation::Broadcast)
             }
             RuntimeEvent::StartManualBreak(name) => {
-                return self.start_manual_break(&name, SyncPropagation::Broadcast);
+                self.start_manual_break(&name, SyncPropagation::Broadcast)
             }
-            RuntimeEvent::Disable(DisableRequest::For(duration)) => {
-                return self.disable_for(duration, SyncPropagation::Broadcast);
-            }
-            RuntimeEvent::Disable(DisableRequest::UntilRestart) => {
-                return self.disable_until_restart(SyncPropagation::Broadcast);
-            }
-            RuntimeEvent::Enable => self.enable(SyncPropagation::Broadcast),
             RuntimeEvent::Shutdown => {
                 self.clear_pre_break_notice();
-                return false;
+                false
             }
         }
-
-        true
     }
 
     fn handle_sync_transport_event(&mut self, event: SyncTransportEvent) -> bool {
@@ -409,19 +378,6 @@ impl<'a> DaemonRuntime<'a> {
             SyncEvent::SchedulerReset => {
                 trace!(peer_id = %peer_id, "applying synced scheduler reset");
                 self.apply_scheduler_reset(SyncPropagation::Suppress);
-                true
-            }
-            SyncEvent::DisableFor { duration } => {
-                trace!(peer_id = %peer_id, ?duration, "applying synced timed disable");
-                self.disable_for(duration, SyncPropagation::Suppress)
-            }
-            SyncEvent::DisableUntilRestart => {
-                trace!(peer_id = %peer_id, "applying synced disable until restart");
-                self.disable_until_restart(SyncPropagation::Suppress)
-            }
-            SyncEvent::Enable => {
-                trace!(peer_id = %peer_id, "applying synced enable");
-                self.enable(SyncPropagation::Suppress);
                 true
             }
             SyncEvent::LockAfterCurrentBreak => {
@@ -869,62 +825,12 @@ impl<'a> DaemonRuntime<'a> {
     fn advance_wall_clock(&mut self, elapsed: Duration) -> bool {
         self.combined_activity.advance_wall_clock(elapsed);
 
-        if let DisableMode::Timed { ends_at_ms } = self.disable_mode
-            && self.clock.now_unix_millis() >= ends_at_ms
-        {
-            self.enable(SyncPropagation::Suppress);
-        }
-
         if self.pre_break_countdown_running() {
             return self.advance_active(elapsed, SyncPropagation::Broadcast);
         }
 
         self.update_status_display();
         true
-    }
-
-    fn disable_for(&mut self, duration: Duration, propagation: SyncPropagation) -> bool {
-        // Set the mode before disabling the scheduler so the status line the
-        // scheduler refresh emits reflects the new disabled countdown.
-        let ends_at_ms = self
-            .clock
-            .now_unix_millis()
-            .saturating_add(duration_millis_u64(duration));
-        self.disable_mode = DisableMode::Timed { ends_at_ms };
-        if !self.disable_scheduler() {
-            return false;
-        }
-        self.broadcast_if_needed(propagation, &SyncEvent::DisableFor { duration });
-        true
-    }
-
-    fn disable_until_restart(&mut self, propagation: SyncPropagation) -> bool {
-        self.disable_mode = DisableMode::UntilRestart;
-        if !self.disable_scheduler() {
-            return false;
-        }
-        self.broadcast_if_needed(propagation, &SyncEvent::DisableUntilRestart);
-        true
-    }
-
-    fn enable(&mut self, propagation: SyncPropagation) {
-        self.scheduler.enable();
-        self.disable_mode = DisableMode::Enabled;
-        self.update_status_display();
-        self.broadcast_if_needed(propagation, &SyncEvent::Enable);
-    }
-
-    fn disable_scheduler(&mut self) -> bool {
-        self.current_break = None;
-        self.clear_pre_break_notice();
-
-        if self.scheduler.disable() {
-            self.update_status_display();
-            self.handle_command(BackendCommand::ClearBreak)
-        } else {
-            self.update_status_display();
-            true
-        }
     }
 
     fn handle_command(&mut self, command: BackendCommand) -> bool {
@@ -1030,18 +936,12 @@ impl<'a> DaemonRuntime<'a> {
     }
 
     fn update_status_display(&mut self) {
-        let status = match self.disable_mode {
-            DisableMode::Enabled => self.scheduler.upcoming_scheduled_break().map(|upcoming| {
-                StatusDisplay::UpcomingBreak {
-                    break_name: upcoming.scheduled_break.name,
-                    starts_after: upcoming.starts_after,
-                }
-            }),
-            DisableMode::Timed { ends_at_ms } => Some(StatusDisplay::DisabledFor(
-                self.timed_disable_remaining(ends_at_ms),
-            )),
-            DisableMode::UntilRestart => Some(StatusDisplay::DisabledUntilRestart),
-        };
+        let status = self.scheduler.upcoming_scheduled_break().map(|upcoming| {
+            StatusDisplay::UpcomingBreak {
+                break_name: upcoming.scheduled_break.name,
+                starts_after: upcoming.starts_after,
+            }
+        });
 
         if let Some(status) = status
             && self.displayed_status.as_ref() != Some(&status)
@@ -1068,12 +968,6 @@ impl<'a> DaemonRuntime<'a> {
         {
             warn!(%error, "failed to send manual break availability UI update");
         }
-    }
-
-    fn timed_disable_remaining(&self, ends_at_ms: u64) -> Duration {
-        let remaining_ms = ends_at_ms.saturating_sub(self.clock.now_unix_millis());
-
-        Duration::from_millis(remaining_ms)
     }
 
     fn notify_peer_rejected(&mut self, peer_id: PeerId, reason: PeerRejectionReason) {

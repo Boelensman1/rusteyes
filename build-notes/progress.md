@@ -440,6 +440,12 @@
   shutting RustEyes down. A break still running is shown again with its
   remaining time. Manual verification of the process-level restart on a Mac
   is pending.
+- Completed `remove-disable`: RustEyes can no longer be disabled. The tray
+  disable/enable items, `disable_presets` config, scheduler disable state,
+  runtime timed/until-restart disable modes, and the synced `disableFor`,
+  `disableUntilRestart`, and `enable` events are gone. Existing config files
+  with `disable_presets` still load; the key is ignored with a warning. Sync
+  protocol version is now 7, so peers must be upgraded together.
 - Cargo is the Rust build system; `make` is the project task runner.
 - Nix provides the reproducible development shell and package build.
 - Codex project hooks are configured to run Rust formatting after Codex edits.
@@ -687,6 +693,7 @@
   and pre-break lead times (`break-type-warning-style`).
 - Manual verification of per-break-type warning colours is pending on macOS
   and X11.
+- `make check` (318 tests) passes after removing disabling.
 
 ## Notes
 

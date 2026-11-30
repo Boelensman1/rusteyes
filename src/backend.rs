@@ -201,15 +201,7 @@ pub(crate) enum RuntimeEvent {
     BreakFinished,
     LockAfterCurrentBreak,
     StartManualBreak(String),
-    Disable(DisableRequest),
-    Enable,
     Shutdown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DisableRequest {
-    For(Duration),
-    UntilRestart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

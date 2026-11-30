@@ -46,11 +46,6 @@ fn authenticates_all_sync_event_variants() -> Result<(), Box<dyn Error>> {
             active_break: None,
         },
         SyncEvent::SchedulerReset,
-        SyncEvent::DisableFor {
-            duration: Duration::from_secs(30),
-        },
-        SyncEvent::DisableUntilRestart,
-        SyncEvent::Enable,
         SyncEvent::LockAfterCurrentBreak,
     ];
 
@@ -89,7 +84,7 @@ fn rejects_peer_hello_with_non_zero_sequence() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn rejects_domain_event_with_zero_sequence() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(peer_id()?, 0, SyncEvent::Enable);
+    let message = SyncMessage::event(peer_id()?, 0, SyncEvent::SchedulerReset);
 
     assert_eq!(
         encode_authenticated(&message, &shared_secret()),
@@ -111,7 +106,7 @@ fn wire_json_uses_expected_version_sender_sequence_event_and_mac() -> Result<(),
     let encoded = encode_authenticated(&message, &shared_secret())?;
     let value = serde_json::from_str::<Value>(&encoded)?;
 
-    assert_eq!(value["version"], json!(6));
+    assert_eq!(value["version"], json!(7));
     assert_eq!(value["sender"], json!(PEER_ID));
     assert_eq!(value["sequence"], json!(42));
     assert_eq!(value["event"]["type"], json!("activeTimeElapsed"));
@@ -221,7 +216,7 @@ fn wire_json_uses_control_field_for_peer_hello() -> Result<(), Box<dyn Error>> {
     let encoded = encode_authenticated(&message, &shared_secret())?;
     let value = serde_json::from_str::<Value>(&encoded)?;
 
-    assert_eq!(value["version"], json!(6));
+    assert_eq!(value["version"], json!(7));
     assert_eq!(value["sender"], json!(PEER_ID));
     assert_eq!(value["sequence"], json!(0));
     assert_eq!(value["control"]["type"], json!("peerHello"));
@@ -368,25 +363,6 @@ fn compatibility_fingerprint_changes_for_synced_behavior() -> Result<(), Box<dyn
         "autolock should affect compatibility"
     );
 
-    let mut changed_presets = base.clone();
-    changed_presets.disable_presets = vec![Duration::from_mins(1)];
-    assert_ne!(
-        fingerprint_for(&base)?,
-        fingerprint_for(&changed_presets)?,
-        "disable presets should affect compatibility"
-    );
-
-    Ok(())
-}
-
-#[test]
-fn compatibility_fingerprint_normalizes_disable_preset_order() -> Result<(), Box<dyn Error>> {
-    let mut left = compatibility_config();
-    let mut right = compatibility_config();
-    left.disable_presets = vec![Duration::from_secs(30), Duration::from_mins(1)];
-    right.disable_presets = vec![Duration::from_mins(1), Duration::from_secs(30)];
-
-    assert_eq!(fingerprint_for(&left)?, fingerprint_for(&right)?);
     Ok(())
 }
 
@@ -418,7 +394,7 @@ fn rejects_tampered_payload() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn rejects_tampered_mac() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(peer_id()?, 8, SyncEvent::Enable);
+    let message = SyncMessage::event(peer_id()?, 8, SyncEvent::SchedulerReset);
     let encoded = encode_authenticated(&message, &shared_secret())?;
     let mut value = serde_json::from_str::<Value>(&encoded)?;
     value["mac"] = json!("0000000000000000000000000000000000000000000000000000000000000000");
@@ -434,7 +410,7 @@ fn rejects_tampered_mac() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn rejects_wrong_shared_secret() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(peer_id()?, 9, SyncEvent::DisableUntilRestart);
+    let message = SyncMessage::event(peer_id()?, 9, SyncEvent::SchedulerReset);
     let encoded = encode_authenticated(&message, &shared_secret())?;
 
     assert_eq!(
@@ -447,7 +423,7 @@ fn rejects_wrong_shared_secret() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn rejects_invalid_mac_hex() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(peer_id()?, 10, SyncEvent::Enable);
+    let message = SyncMessage::event(peer_id()?, 10, SyncEvent::SchedulerReset);
     let encoded = encode_authenticated(&message, &shared_secret())?;
     let mut value = serde_json::from_str::<Value>(&encoded)?;
     value["mac"] = json!("not-hex");
@@ -467,13 +443,13 @@ fn rejects_invalid_mac_hex() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn rejects_unsupported_version_after_authentication() -> Result<(), Box<dyn Error>> {
-    let mut message = SyncMessage::event(peer_id()?, 11, SyncEvent::Enable);
-    message.version = 7;
+    let mut message = SyncMessage::event(peer_id()?, 11, SyncEvent::SchedulerReset);
+    message.version = 6;
     let encoded = authenticated_json(&message)?;
 
     assert_eq!(
         decode_authenticated(&encoded, &shared_secret()),
-        Err(SyncProtocolError::UnsupportedVersion { version: 7 })
+        Err(SyncProtocolError::UnsupportedVersion { version: 6 })
     );
 
     Ok(())
@@ -481,7 +457,7 @@ fn rejects_unsupported_version_after_authentication() -> Result<(), Box<dyn Erro
 
 #[test]
 fn rejects_bad_sender_id() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(peer_id()?, 12, SyncEvent::Enable);
+    let message = SyncMessage::event(peer_id()?, 12, SyncEvent::SchedulerReset);
     let encoded = encode_authenticated(&message, &shared_secret())?;
     let mut value = serde_json::from_str::<Value>(&encoded)?;
     value["sender"] = json!("bad-sender");
@@ -509,27 +485,6 @@ fn rejects_zero_active_time_duration() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         decode_authenticated(&encoded, &shared_secret()),
         Err(SyncProtocolError::ZeroDuration { field: "elapsedMs" })
-    );
-
-    Ok(())
-}
-
-#[test]
-fn rejects_zero_disable_duration() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(
-        peer_id()?,
-        14,
-        SyncEvent::DisableFor {
-            duration: Duration::ZERO,
-        },
-    );
-    let encoded = authenticated_json(&message)?;
-
-    assert_eq!(
-        decode_authenticated(&encoded, &shared_secret()),
-        Err(SyncProtocolError::ZeroDuration {
-            field: "durationMs"
-        })
     );
 
     Ok(())
@@ -647,13 +602,13 @@ fn rejects_invalid_scheduler_position() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn decoded_domain_event_keeps_event_payload_separate() -> Result<(), Box<dyn Error>> {
-    let message = SyncMessage::event(peer_id()?, 20, SyncEvent::Enable);
+    let message = SyncMessage::event(peer_id()?, 20, SyncEvent::SchedulerReset);
     let encoded = encode_authenticated(&message, &shared_secret())?;
 
     assert_eq!(
         decode_authenticated(&encoded, &shared_secret())?.payload,
         SyncFramePayload::Event {
-            event: SyncEvent::Enable,
+            event: SyncEvent::SchedulerReset,
         }
     );
 
@@ -725,7 +680,6 @@ fn compatibility_config() -> Config {
             .into_iter()
             .collect::<BTreeMap<_, _>>(),
         },
-        disable_presets: vec![Duration::from_secs(30)],
         lock: LockConfig::default(),
         startup: StartupConfig::default(),
         sync: crate::config::SyncConfig::default(),

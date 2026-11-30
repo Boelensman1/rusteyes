@@ -39,8 +39,8 @@ RustEyes is an as-simple-as-possible SafeEyes replacement focused on reliable br
   are applied like local active-time increments, and simultaneous activity on
   multiple peers can make breaks arrive faster.
 - Allow any authenticated peer to broadcast that a break is due.
-- Apply break starts, disable/snooze periods, and lock-after-break decisions
-  across authenticated peers.
+- Apply break starts and lock-after-break decisions across authenticated
+  peers.
 - Each machine runs its own local lock mechanism when a synced lock-after-break decision applies.
 
 ## Architecture
@@ -50,10 +50,8 @@ RustEyes is an as-simple-as-possible SafeEyes replacement focused on reliable br
   platform and runtime code decide when observed activity becomes active time.
 - Idle is initially represented by not advancing active time, not by a
   scheduler-level idle input.
-- Local disable state is controlled separately from idle handling. The runtime
-  converts finite disable presets into monotonic elapsed-time deadlines, then
-  sends explicit disable and enable commands to the scheduler.
-  Disable-until-restart remains explicit daemon state.
+- RustEyes cannot be disabled. The tray disable actions, disable presets, and
+  synced disable/enable events were removed in `remove-disable`.
 - Most platform backends are written in Rust.
 - X11 backend is the first backend because it gives the core blanking, input capture, and activity behavior quickly.
 - macOS uses a small Swift/AppKit/CoreGraphics helper for macOS-specific APIs, controlled by the Rust daemon over local IPC.
@@ -71,12 +69,6 @@ RustEyes is an as-simple-as-possible SafeEyes replacement focused on reliable br
 - Tray/menu actions:
   - quit
   - start a configured break type now
-  - disable breaks for 30 minutes
-  - disable breaks for 1 hour
-  - disable breaks for 2 hours
-  - disable breaks for 3 hours
-  - disable breaks until restart
-- Disable actions apply across authenticated synced peers.
 - macOS startup can be controlled with `startup.open_at_login`; omit it or set
   it to `null` to leave the current Login Item state unchanged.
 

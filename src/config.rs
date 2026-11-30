@@ -29,19 +29,12 @@ pub(crate) const DEFAULT_SHORT_BREAK_WARNING_COLOR: WarningColor =
 /// Pre-break warning colour of the default long break (violet).
 pub(crate) const DEFAULT_LONG_BREAK_WARNING_COLOR: WarningColor =
     WarningColor::from_rgb(0x00BF_5AF2);
-pub(crate) const DEFAULT_DISABLE_PRESETS: [Duration; 4] = [
-    Duration::from_mins(30),
-    Duration::from_hours(1),
-    Duration::from_hours(2),
-    Duration::from_hours(3),
-];
 pub(crate) const MIN_SYNC_SHARED_SECRET_LENGTH: usize = 32;
 
 #[allow(clippy::module_name_repetitions)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) breaks: Breaks,
-    pub(crate) disable_presets: Vec<Duration>,
     pub(crate) lock: LockConfig,
     pub(crate) startup: StartupConfig,
     pub(crate) sync: SyncConfig,
@@ -78,7 +71,6 @@ impl Config {
     /// Returns the first invalid value found.
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
         self.breaks.validate()?;
-        validate_disable_presets(&self.disable_presets)?;
         self.lock.validate()?;
         self.sync.validate()
     }
@@ -178,18 +170,6 @@ impl Config {
             .validate()
             .map_err(|error| ConfigLoadError::Invalid { path, error })?;
         Ok(config)
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            breaks: Breaks::default(),
-            disable_presets: DEFAULT_DISABLE_PRESETS.to_vec(),
-            lock: LockConfig::default(),
-            startup: StartupConfig::default(),
-            sync: SyncConfig::default(),
-        }
     }
 }
 
@@ -630,13 +610,6 @@ pub(crate) enum ConfigError {
         name: String,
         index: usize,
     },
-    EmptyDisablePresets,
-    ZeroDisablePreset {
-        index: usize,
-    },
-    DuplicateDisablePreset {
-        duration: Duration,
-    },
     EmptyLockCommand,
     BlankLockProgram,
     MissingSyncSharedSecret,
@@ -719,16 +692,6 @@ impl fmt::Display for ConfigError {
                     "break type {name} message {index} must not be empty"
                 )
             }
-            Self::EmptyDisablePresets => formatter.write_str("disable presets must not be empty"),
-            Self::ZeroDisablePreset { index } => {
-                write!(
-                    formatter,
-                    "disable preset {index} must be greater than zero"
-                )
-            }
-            Self::DuplicateDisablePreset { duration } => {
-                write!(formatter, "disable preset {duration:?} is duplicated")
-            }
             Self::EmptyLockCommand => formatter.write_str("lock command must not be empty"),
             Self::BlankLockProgram => formatter.write_str("lock command program must not be blank"),
             Self::MissingSyncSharedSecret => {
@@ -759,7 +722,9 @@ impl std::error::Error for ConfigError {}
 #[serde(deny_unknown_fields)]
 struct PartialConfig {
     breaks: Option<PartialBreaks>,
-    disable_presets: Option<Vec<ConfigDuration>>,
+    /// Accepted and ignored so config files written before disabling was
+    /// removed (the generated default file included this key) still load.
+    disable_presets: Option<de::IgnoredAny>,
     lock: Option<PartialLockConfig>,
     startup: Option<PartialStartupConfig>,
     sync: Option<PartialSyncConfig>,
@@ -771,11 +736,10 @@ impl PartialConfig {
             breaks.apply_to(&mut config.breaks);
         }
 
-        if let Some(disable_presets) = self.disable_presets {
-            config.disable_presets = disable_presets
-                .into_iter()
-                .map(ConfigDuration::into_duration)
-                .collect();
+        if self.disable_presets.is_some() {
+            tracing::warn!(
+                "ignoring disable_presets in config: RustEyes can no longer be disabled"
+            );
         }
 
         if let Some(lock) = self.lock {
@@ -1014,24 +978,6 @@ fn validate_pre_break_notice(pre_break_notice: &[Duration]) -> Result<(), PreBre
     Ok(())
 }
 
-fn validate_disable_presets(disable_presets: &[Duration]) -> Result<(), ConfigError> {
-    if disable_presets.is_empty() {
-        return Err(ConfigError::EmptyDisablePresets);
-    }
-
-    for (index, preset) in disable_presets.iter().enumerate() {
-        if preset.is_zero() {
-            return Err(ConfigError::ZeroDisablePreset { index });
-        }
-
-        if disable_presets[..index].contains(preset) {
-            return Err(ConfigError::DuplicateDisablePreset { duration: *preset });
-        }
-    }
-
-    Ok(())
-}
-
 fn validate_sync_shared_secret(shared_secret: &SharedSecret) -> Result<(), ConfigError> {
     let value = shared_secret.as_str();
 
@@ -1150,7 +1096,6 @@ fn config_location(path: Option<&Path>) -> String {
 #[derive(Serialize)]
 struct SerializableConfig<'a> {
     breaks: SerializableBreaks<'a>,
-    disable_presets: Vec<SerializableDuration>,
     lock: SerializableLockConfig<'a>,
     startup: SerializableStartupConfig,
     sync: SerializableSyncConfig<'a>,
@@ -1160,12 +1105,6 @@ impl<'a> SerializableConfig<'a> {
     fn from_config(config: &'a Config) -> Self {
         Self {
             breaks: SerializableBreaks::from_config(&config.breaks),
-            disable_presets: config
-                .disable_presets
-                .iter()
-                .copied()
-                .map(SerializableDuration)
-                .collect(),
             lock: SerializableLockConfig::from_config(&config.lock),
             startup: SerializableStartupConfig::from_config(config.startup),
             sync: SerializableSyncConfig::from_config(&config.sync),

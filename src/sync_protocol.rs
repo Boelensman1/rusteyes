@@ -7,7 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-const PROTOCOL_VERSION: u8 = 6;
+const PROTOCOL_VERSION: u8 = 7;
 const PEER_ID_BYTES: usize = 16;
 const MAC_BYTES: usize = 32;
 const COMPATIBILITY_FINGERPRINT_DOMAIN: &[u8] = b"rusteyes-sync-config-compatibility-v1";
@@ -119,18 +119,10 @@ struct SyncCompatibilityProfile {
     breaks_reset_after_idle_ms: Option<u64>,
     breaks_reset_count_after_idle_ms: Option<u64>,
     break_types: BTreeMap<String, SyncCompatibilityBreakType>,
-    disable_preset_ms: Vec<u64>,
 }
 
 impl SyncCompatibilityProfile {
     fn from_config(config: &Config) -> Result<Self, SyncProtocolError> {
-        let mut disable_preset_ms = config
-            .disable_presets
-            .iter()
-            .map(|duration| duration_millis_u64(*duration, "disablePresets"))
-            .collect::<Result<Vec<_>, _>>()?;
-        disable_preset_ms.sort_unstable();
-
         Ok(Self {
             breaks_after_active_ms: duration_millis_u64(
                 config.breaks.after_active,
@@ -165,7 +157,6 @@ impl SyncCompatibilityProfile {
                     ))
                 })
                 .collect::<Result<BTreeMap<_, _>, SyncProtocolError>>()?,
-            disable_preset_ms,
         })
     }
 }
@@ -271,12 +262,6 @@ pub(crate) enum SyncEvent {
         active_break: Option<SyncActiveBreak>,
     },
     SchedulerReset,
-    DisableFor {
-        #[serde(rename = "durationMs", with = "duration_millis")]
-        duration: Duration,
-    },
-    DisableUntilRestart,
-    Enable,
     LockAfterCurrentBreak,
 }
 
@@ -285,11 +270,6 @@ impl SyncEvent {
         match self {
             Self::ActiveTimeElapsed { elapsed } if elapsed.is_zero() => {
                 Err(SyncProtocolError::ZeroDuration { field: "elapsedMs" })
-            }
-            Self::DisableFor { duration } if duration.is_zero() => {
-                Err(SyncProtocolError::ZeroDuration {
-                    field: "durationMs",
-                })
             }
             Self::BreakStarted { name, .. } if name.trim() != name || name.is_empty() => {
                 Err(SyncProtocolError::InvalidBreakName { name: name.clone() })
@@ -314,12 +294,9 @@ impl SyncEvent {
                 active_break: None,
                 ..
             } => validate_last_satisfied_slots(*slot, last_satisfied_slots),
-            Self::ActiveTimeElapsed { .. }
-            | Self::SchedulerReset
-            | Self::DisableFor { .. }
-            | Self::DisableUntilRestart
-            | Self::Enable
-            | Self::LockAfterCurrentBreak => Ok(()),
+            Self::ActiveTimeElapsed { .. } | Self::SchedulerReset | Self::LockAfterCurrentBreak => {
+                Ok(())
+            }
         }
     }
 }

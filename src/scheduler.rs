@@ -174,7 +174,7 @@ impl BreakScheduler {
             active_elapsed: Duration::ZERO,
             slot: 0,
             last_satisfied_slots,
-            state: SchedulerState::Ready(SchedulerMode::Active),
+            state: SchedulerState::Ready,
         }
     }
 
@@ -205,7 +205,7 @@ impl BreakScheduler {
     }
 
     pub(crate) fn upcoming_scheduled_break(&self) -> Option<UpcomingScheduledBreak> {
-        if self.state != SchedulerState::Ready(SchedulerMode::Active) {
+        if self.state != SchedulerState::Ready {
             return None;
         }
 
@@ -259,7 +259,7 @@ impl BreakScheduler {
     }
 
     pub(crate) fn advance_active(&mut self, elapsed: Duration) -> Option<ScheduledBreak> {
-        if self.state != SchedulerState::Ready(SchedulerMode::Active) {
+        if self.state != SchedulerState::Ready {
             return None;
         }
 
@@ -272,9 +272,7 @@ impl BreakScheduler {
             if let Some(scheduled_break) = self.due_break_at(self.slot) {
                 self.satisfy_scheduled_breaks(self.slot, &scheduled_break.name);
                 self.active_elapsed = Duration::ZERO;
-                self.state = SchedulerState::Pending {
-                    resume: SchedulerMode::Active,
-                };
+                self.state = SchedulerState::Pending;
                 return Some(scheduled_break);
             }
         }
@@ -301,10 +299,9 @@ impl BreakScheduler {
     }
 
     pub(crate) fn start_manual_break(&mut self, name: &str) -> Option<ScheduledBreak> {
-        let resume = match self.state {
-            SchedulerState::Ready(mode) => mode,
-            SchedulerState::Pending { .. } => return None,
-        };
+        if self.state == SchedulerState::Pending {
+            return None;
+        }
         if !self.manual_break_is_available(name) {
             return None;
         }
@@ -314,7 +311,7 @@ impl BreakScheduler {
 
         self.active_elapsed = Duration::ZERO;
         self.satisfy_manual_breaks(interval);
-        self.state = SchedulerState::Pending { resume };
+        self.state = SchedulerState::Pending;
         Some(scheduled_break)
     }
 
@@ -390,43 +387,10 @@ impl BreakScheduler {
     }
 
     pub(crate) fn finish_break(&mut self) -> bool {
-        let previous = std::mem::replace(
-            &mut self.state,
-            SchedulerState::Ready(SchedulerMode::Active),
-        );
+        let previous = std::mem::replace(&mut self.state, SchedulerState::Ready);
         self.active_elapsed = Duration::ZERO;
 
-        match previous {
-            SchedulerState::Pending { resume } => {
-                self.state = SchedulerState::Ready(resume);
-                true
-            }
-            SchedulerState::Ready(SchedulerMode::Disabled) => {
-                self.state = SchedulerState::Ready(SchedulerMode::Disabled);
-                false
-            }
-            SchedulerState::Ready(SchedulerMode::Active) => false,
-        }
-    }
-
-    pub(crate) fn disable(&mut self) -> bool {
-        let previous = std::mem::replace(
-            &mut self.state,
-            SchedulerState::Ready(SchedulerMode::Disabled),
-        );
-        self.active_elapsed = Duration::ZERO;
-
-        match previous {
-            SchedulerState::Pending { .. } => true,
-            SchedulerState::Ready(SchedulerMode::Active | SchedulerMode::Disabled) => false,
-        }
-    }
-
-    pub(crate) fn enable(&mut self) {
-        match &mut self.state {
-            SchedulerState::Ready(mode) => *mode = SchedulerMode::Active,
-            SchedulerState::Pending { resume, .. } => *resume = SchedulerMode::Active,
-        }
+        previous == SchedulerState::Pending
     }
 
     fn begin_synced_break(
@@ -435,10 +399,9 @@ impl BreakScheduler {
         origin: BreakOrigin,
         slot_policy: SyncedBreakSlotPolicy,
     ) -> Option<()> {
-        let resume = match self.state {
-            SchedulerState::Ready(mode) => mode,
-            SchedulerState::Pending { .. } => return None,
-        };
+        if self.state == SchedulerState::Pending {
+            return None;
+        }
 
         if let BreakOrigin::Scheduled { slot } = origin
             && slot_policy.rejects(slot, self.slot)
@@ -448,7 +411,7 @@ impl BreakScheduler {
 
         self.adopt_synced_origin(name, origin)?;
         self.active_elapsed = Duration::ZERO;
-        self.state = SchedulerState::Pending { resume };
+        self.state = SchedulerState::Pending;
         Some(())
     }
 
@@ -551,30 +514,12 @@ impl BreakScheduler {
             self.last_satisfied_slots.insert(name, self.slot);
         }
     }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn is_disabled(&self) -> bool {
-        matches!(
-            self.state,
-            SchedulerState::Ready(SchedulerMode::Disabled)
-                | SchedulerState::Pending {
-                    resume: SchedulerMode::Disabled,
-                }
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SchedulerState {
-    Ready(SchedulerMode),
-    Pending { resume: SchedulerMode },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SchedulerMode {
-    Active,
-    Disabled,
+enum SchedulerState {
+    Ready,
+    Pending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

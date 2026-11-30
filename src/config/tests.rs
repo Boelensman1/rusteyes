@@ -1,6 +1,6 @@
 use super::{
     BreakTypeConfig, Config, ConfigError, ConfigLoadError, DEFAULT_BREAK_AFTER_ACTIVE,
-    DEFAULT_BREAK_COUNT_RESET_AFTER_IDLE, DEFAULT_BREAK_RESET_AFTER_IDLE, DEFAULT_DISABLE_PRESETS,
+    DEFAULT_BREAK_COUNT_RESET_AFTER_IDLE, DEFAULT_BREAK_RESET_AFTER_IDLE,
     DEFAULT_LONG_BREAK_DURATION, DEFAULT_LONG_BREAK_INTERVAL, DEFAULT_LONG_BREAK_WARNING_COLOR,
     DEFAULT_PRE_BREAK_NOTICE, DEFAULT_SHORT_BREAK_DURATION, DEFAULT_SHORT_BREAK_INTERVAL,
     DEFAULT_SHORT_BREAK_WARNING_COLOR, LockConfig, MIN_SYNC_SHARED_SECRET_LENGTH, SharedSecret,
@@ -50,13 +50,6 @@ fn default_config_uses_expected_break_settings() {
     assert_eq!(long.duration, DEFAULT_LONG_BREAK_DURATION);
     assert_eq!(long.messages, vec![String::from("Take a longer break")]);
     assert!(long.autolock);
-}
-
-#[test]
-fn default_config_uses_expected_disable_presets() {
-    let config = Config::default();
-
-    assert_eq!(config.disable_presets, DEFAULT_DISABLE_PRESETS);
 }
 
 #[test]
@@ -294,39 +287,6 @@ fn rejects_blank_break_message() {
         Err(ConfigError::EmptyBreakMessage {
             name: String::from("short"),
             index: 1
-        })
-    );
-}
-
-#[test]
-fn rejects_empty_disable_presets() {
-    let mut config = Config::default();
-    config.disable_presets.clear();
-
-    assert_eq!(config.validate(), Err(ConfigError::EmptyDisablePresets));
-}
-
-#[test]
-fn rejects_zero_disable_preset() {
-    let mut config = Config::default();
-    config.disable_presets[1] = Duration::ZERO;
-
-    assert_eq!(
-        config.validate(),
-        Err(ConfigError::ZeroDisablePreset { index: 1 })
-    );
-}
-
-#[test]
-fn rejects_duplicate_disable_preset() {
-    let mut config = Config::default();
-    let duplicate = config.disable_presets[0];
-    config.disable_presets[1] = duplicate;
-
-    assert_eq!(
-        config.validate(),
-        Err(ConfigError::DuplicateDisablePreset {
-            duration: duplicate
         })
     );
 }
@@ -630,7 +590,6 @@ breaks:
         Some(DEFAULT_BREAK_COUNT_RESET_AFTER_IDLE)
     );
     assert_eq!(config.breaks.types, Config::default().breaks.types);
-    assert_eq!(config.disable_presets, DEFAULT_DISABLE_PRESETS);
     assert_eq!(config.lock, LockConfig::default());
     assert_eq!(config.startup, StartupConfig::default());
     assert_eq!(config.sync, SyncConfig::default());
@@ -899,7 +858,6 @@ breaks:
       messages:
         - Take a longer break
       autolock: true
-disable_presets: ['30m', '1h', '2h', '3h']
 lock:
   command: ['test-locker', '--lock-now']
 ",
@@ -913,15 +871,6 @@ lock:
     assert_eq!(config.breaks.types["long"].interval, 4);
     assert_eq!(config.breaks.types["long"].duration, Duration::from_mins(5));
     assert!(config.breaks.types["long"].autolock);
-    assert_eq!(
-        config.disable_presets,
-        vec![
-            Duration::from_mins(30),
-            Duration::from_hours(1),
-            Duration::from_hours(2),
-            Duration::from_hours(3)
-        ]
-    );
     assert_eq!(
         config.lock.command,
         Some(vec![
@@ -1640,4 +1589,16 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn yaml_ignores_legacy_disable_presets() -> Result<(), Box<dyn Error>> {
+    let config = Config::from_yaml_str(
+        r"
+disable_presets: ['30m', '1h', '2h', '3h']
+",
+    )?;
+
+    assert_eq!(config, Config::default());
+    Ok(())
 }

@@ -129,91 +129,7 @@ fn finish_break_restarts_active_accumulation_from_zero() {
 }
 
 #[test]
-fn disabled_scheduler_ignores_active_time() {
-    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
-
-    assert!(!scheduler.disable());
-
-    assert!(scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(Duration::from_secs(100)), None);
-
-    scheduler.enable();
-
-    assert!(!scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(Duration::from_secs(9)), None);
-
-    let first = started_break(scheduler.advance_active(Duration::from_secs(1)));
-    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
-}
-
-#[test]
-fn disable_resets_partial_active_time() {
-    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
-
-    assert_eq!(scheduler.advance_active(Duration::from_secs(9)), None);
-
-    assert!(!scheduler.disable());
-    scheduler.enable();
-
-    assert_eq!(scheduler.advance_active(Duration::from_secs(1)), None);
-
-    let first = started_break(scheduler.advance_active(Duration::from_secs(9)));
-    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
-}
-
-#[test]
-fn enable_requires_fresh_active_interval_before_break() {
-    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
-
-    assert!(!scheduler.disable());
-    scheduler.enable();
-
-    assert_eq!(scheduler.advance_active(Duration::from_secs(9)), None);
-
-    let first = started_break(scheduler.advance_active(Duration::from_secs(1)));
-    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
-}
-
-#[test]
-fn disable_clears_pending_break_without_rewinding_slots() {
-    let mut scheduler = scheduler(Config::default().breaks);
-
-    let first = started_break(scheduler.advance_active(DEFAULT_BREAK_AFTER_ACTIVE));
-    assert_eq!(first.name, "short");
-    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
-
-    assert!(scheduler.disable());
-
-    assert!(scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(DEFAULT_BREAK_AFTER_ACTIVE), None);
-
-    scheduler.enable();
-
-    let second = started_break(scheduler.advance_active(DEFAULT_BREAK_AFTER_ACTIVE));
-    assert_eq!(second.name, "long");
-    assert_eq!(second.origin, BreakOrigin::Scheduled { slot: 2 });
-}
-
-#[test]
-fn disable_and_enable_are_idempotent() {
-    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
-
-    assert!(!scheduler.disable());
-    assert!(!scheduler.disable());
-
-    assert!(scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(Duration::from_secs(10)), None);
-
-    scheduler.enable();
-    scheduler.enable();
-
-    assert!(!scheduler.is_disabled());
-    let first = started_break(scheduler.advance_active(Duration::from_secs(10)));
-    assert_eq!(first.origin, BreakOrigin::Scheduled { slot: 1 });
-}
-
-#[test]
-fn manual_break_can_start_while_enabled() {
+fn manual_break_can_start_while_ready() {
     let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20), ("long", 2, 300)]));
 
     let manual = started_break(scheduler.start_manual_break("long"));
@@ -280,43 +196,6 @@ fn very_long_upcoming_break_blocks_all_shorter_manual_breaks() {
     let manual = started_break(scheduler.start_manual_break("very-long"));
     assert_eq!(manual.name, "very-long");
     assert_eq!(manual.origin, BreakOrigin::Manual);
-}
-
-#[test]
-fn manual_break_can_start_while_disabled_and_resumes_disabled() {
-    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
-
-    assert!(!scheduler.disable());
-
-    let manual = started_break(scheduler.start_manual_break("short"));
-    assert_eq!(manual.origin, BreakOrigin::Manual);
-    assert!(scheduler.is_disabled());
-
-    assert!(scheduler.finish_break());
-    assert!(scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(Duration::from_secs(100)), None);
-
-    scheduler.enable();
-
-    let next_break = started_break(scheduler.advance_active(Duration::from_secs(10)));
-    assert_eq!(next_break.origin, BreakOrigin::Scheduled { slot: 1 });
-}
-
-#[test]
-fn enable_during_disabled_manual_break_resumes_active_after_finish() {
-    let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
-
-    assert!(!scheduler.disable());
-    let manual = started_break(scheduler.start_manual_break("short"));
-    assert_eq!(manual.origin, BreakOrigin::Manual);
-
-    scheduler.enable();
-
-    assert!(!scheduler.is_disabled());
-    assert!(scheduler.finish_break());
-
-    let next_break = started_break(scheduler.advance_active(Duration::from_secs(10)));
-    assert_eq!(next_break.origin, BreakOrigin::Scheduled { slot: 1 });
 }
 
 #[test]
@@ -450,13 +329,9 @@ fn upcoming_scheduled_break_skips_empty_slots() {
 }
 
 #[test]
-fn upcoming_scheduled_break_is_absent_while_disabled_or_pending() {
+fn upcoming_scheduled_break_is_absent_while_pending() {
     let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
 
-    assert!(!scheduler.disable());
-    assert_eq!(scheduler.upcoming_scheduled_break(), None);
-
-    scheduler.enable();
     let scheduled_break = started_break(scheduler.advance_active(Duration::from_secs(10)));
     assert_eq!(scheduled_break.origin, BreakOrigin::Scheduled { slot: 1 });
     assert_eq!(scheduler.upcoming_scheduled_break(), None);
@@ -517,7 +392,7 @@ fn reset_position_reports_whether_position_changed() {
 }
 
 #[test]
-fn reset_position_preserves_pending_and_disabled_state() {
+fn reset_position_preserves_pending_state() {
     let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
 
     let first = started_break(scheduler.advance_active(Duration::from_secs(10)));
@@ -525,15 +400,10 @@ fn reset_position_preserves_pending_and_disabled_state() {
     assert!(scheduler.reset_position());
     assert_eq!(scheduler.advance_active(Duration::from_secs(10)), None);
     assert!(scheduler.finish_break());
-
-    assert!(!scheduler.disable());
-    assert!(!scheduler.reset_position());
-    assert!(scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(Duration::from_secs(10)), None);
 }
 
 #[test]
-fn reset_active_time_preserves_pending_and_disabled_state() {
+fn reset_active_time_preserves_pending_state() {
     let mut scheduler = scheduler(custom_breaks(10, &[("short", 1, 20)]));
 
     let first = started_break(scheduler.advance_active(Duration::from_secs(10)));
@@ -541,11 +411,6 @@ fn reset_active_time_preserves_pending_and_disabled_state() {
     scheduler.reset_active_time();
     assert_eq!(scheduler.advance_active(Duration::from_secs(10)), None);
     assert!(scheduler.finish_break());
-
-    assert!(!scheduler.disable());
-    scheduler.reset_active_time();
-    assert!(scheduler.is_disabled());
-    assert_eq!(scheduler.advance_active(Duration::from_secs(10)), None);
 }
 
 #[test]

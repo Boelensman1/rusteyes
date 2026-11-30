@@ -1,4 +1,4 @@
-use crate::backend::{DisableRequest, RuntimeEvent};
+use crate::backend::RuntimeEvent;
 use crate::config::Breaks;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -7,11 +7,10 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UiConfig {
     break_names: Vec<String>,
-    disable_presets: Vec<Duration>,
 }
 
 impl UiConfig {
-    pub(crate) fn from_config(breaks: &Breaks, disable_presets: &[Duration]) -> Self {
+    pub(crate) fn from_config(breaks: &Breaks) -> Self {
         let mut break_names = breaks
             .types
             .iter()
@@ -28,7 +27,6 @@ impl UiConfig {
                 .into_iter()
                 .map(|(_interval, name)| name)
                 .collect(),
-            disable_presets: disable_presets.to_vec(),
         }
     }
 }
@@ -46,8 +44,6 @@ pub(crate) enum StatusDisplay {
         break_name: String,
         starts_after: Duration,
     },
-    DisabledFor(Duration),
-    DisabledUntilRestart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,9 +147,6 @@ fn ui_channels() -> (UiHandle, UiAppChannels) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UiMenuAction {
     StartBreak(String),
-    DisableFor(Duration),
-    DisableUntilRestart,
-    Enable,
     Quit,
 }
 
@@ -161,9 +154,6 @@ impl UiMenuAction {
     fn runtime_event(&self) -> RuntimeEvent {
         match self {
             Self::StartBreak(name) => RuntimeEvent::StartManualBreak(name.clone()),
-            Self::DisableFor(duration) => RuntimeEvent::Disable(DisableRequest::For(*duration)),
-            Self::DisableUntilRestart => RuntimeEvent::Disable(DisableRequest::UntilRestart),
-            Self::Enable => RuntimeEvent::Enable,
             Self::Quit => RuntimeEvent::Shutdown,
         }
     }
@@ -313,7 +303,6 @@ mod app {
         runtime_thread: Option<JoinHandle<()>>,
         tray_icon: Option<TrayIcon>,
         status_item: Option<MenuItem>,
-        enable_item: Option<MenuItem>,
         start_break_items: BTreeMap<String, MenuItem>,
         menu_actions: BTreeMap<String, UiMenuAction>,
         initialized: bool,
@@ -331,7 +320,6 @@ mod app {
                 runtime_thread: Some(runtime_thread),
                 tray_icon: None,
                 status_item: None,
-                enable_item: None,
                 start_break_items: BTreeMap::new(),
                 menu_actions: BTreeMap::new(),
                 initialized: false,
@@ -350,7 +338,6 @@ mod app {
 
             let built_tray_icon = build_tray_icon(&self.config, &mut self.menu_actions)?;
             self.status_item = Some(built_tray_icon.status_item);
-            self.enable_item = Some(built_tray_icon.enable_item);
             self.start_break_items = built_tray_icon.start_break_items;
             self.tray_icon = Some(built_tray_icon.tray_icon);
             self.initialized = true;
@@ -378,9 +365,6 @@ mod app {
                 UiCommand::UpdateStatus(status) => {
                     if let Some(item) = &self.status_item {
                         item.set_text(status_menu_text(&status));
-                    }
-                    if let Some(item) = &self.enable_item {
-                        item.set_enabled(!matches!(status, StatusDisplay::UpcomingBreak { .. }));
                     }
                 }
                 UiCommand::UpdateManualBreakAvailability(availability) => {
@@ -411,7 +395,6 @@ mod app {
     struct BuiltTrayIcon {
         tray_icon: TrayIcon,
         status_item: MenuItem,
-        enable_item: MenuItem,
         start_break_items: BTreeMap<String, MenuItem>,
     }
 
@@ -448,40 +431,6 @@ mod app {
 
         append_separator(&menu)?;
 
-        for (index, duration) in config.disable_presets.iter().enumerate() {
-            let menu_id = disable_for_menu_id(index);
-            let item = MenuItem::with_id(
-                MenuId::new(&menu_id),
-                format!("Disable for {}", humantime::format_duration(*duration)),
-                true,
-                None,
-            );
-            menu.append(&item)
-                .map_err(|error| UiError::menu(error.to_string()))?;
-            actions.insert(menu_id, UiMenuAction::DisableFor(*duration));
-        }
-
-        let disable_until_restart_id = String::from("disable-until-restart");
-        let disable_until_restart_item = MenuItem::with_id(
-            MenuId::new(&disable_until_restart_id),
-            "Disable until restart",
-            true,
-            None,
-        );
-        menu.append(&disable_until_restart_item)
-            .map_err(|error| UiError::menu(error.to_string()))?;
-        actions.insert(disable_until_restart_id, UiMenuAction::DisableUntilRestart);
-
-        // Always present; clickable only while disabled. The app starts enabled,
-        // so the item begins greyed out and is toggled via UpdateStatus.
-        let enable_id = String::from("enable");
-        let enable_item = MenuItem::with_id(MenuId::new(&enable_id), "Enable", false, None);
-        menu.append(&enable_item)
-            .map_err(|error| UiError::menu(error.to_string()))?;
-        actions.insert(enable_id, UiMenuAction::Enable);
-
-        append_separator(&menu)?;
-
         let quit_id = String::from("quit");
         let quit_item = MenuItem::with_id(MenuId::new(&quit_id), "Quit", true, None);
         menu.append(&quit_item)
@@ -508,7 +457,6 @@ mod app {
         Ok(BuiltTrayIcon {
             tray_icon,
             status_item,
-            enable_item,
             start_break_items,
         })
     }
@@ -560,19 +508,11 @@ mod app {
                 "{break_name} break in {}",
                 countdown_duration_text(*starts_after)
             ),
-            StatusDisplay::DisabledFor(remaining) => {
-                format!("Disabled for {}", humantime::format_duration(*remaining))
-            }
-            StatusDisplay::DisabledUntilRestart => String::from("Permanently disabled"),
         }
     }
 
     fn start_break_menu_id(name: &str) -> String {
         format!("start-break:{name}")
-    }
-
-    fn disable_for_menu_id(index: usize) -> String {
-        format!("disable-for:{index}")
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -659,7 +599,6 @@ mod app {
         #[test]
         fn menu_ids_are_stable() {
             assert_eq!(start_break_menu_id("short"), "start-break:short");
-            assert_eq!(disable_for_menu_id(2), "disable-for:2");
         }
 
         #[test]
@@ -670,14 +609,6 @@ mod app {
                     starts_after: Duration::from_secs(65),
                 }),
                 "short break in 1m 5s"
-            );
-            assert_eq!(
-                status_menu_text(&StatusDisplay::DisabledFor(Duration::from_secs(65))),
-                "Disabled for 1m 5s"
-            );
-            assert_eq!(
-                status_menu_text(&StatusDisplay::DisabledUntilRestart),
-                "Permanently disabled"
             );
         }
 
@@ -732,15 +663,6 @@ mod tests {
             UiMenuAction::StartBreak(String::from("short")).runtime_event(),
             RuntimeEvent::StartManualBreak(String::from("short"))
         );
-        assert_eq!(
-            UiMenuAction::DisableFor(Duration::from_secs(30)).runtime_event(),
-            RuntimeEvent::Disable(DisableRequest::For(Duration::from_secs(30)))
-        );
-        assert_eq!(
-            UiMenuAction::DisableUntilRestart.runtime_event(),
-            RuntimeEvent::Disable(DisableRequest::UntilRestart)
-        );
-        assert_eq!(UiMenuAction::Enable.runtime_event(), RuntimeEvent::Enable);
         assert_eq!(UiMenuAction::Quit.runtime_event(), RuntimeEvent::Shutdown);
     }
 
@@ -770,16 +692,13 @@ mod tests {
             },
         );
 
-        let ui_config = UiConfig::from_config(
-            &Breaks {
-                after_active: Duration::from_mins(20),
-                reset_after_idle: None,
-                reset_count_after_idle: None,
-                pre_break_notice: crate::config::DEFAULT_PRE_BREAK_NOTICE.to_vec(),
-                types,
-            },
-            &[],
-        );
+        let ui_config = UiConfig::from_config(&Breaks {
+            after_active: Duration::from_mins(20),
+            reset_after_idle: None,
+            reset_count_after_idle: None,
+            pre_break_notice: crate::config::DEFAULT_PRE_BREAK_NOTICE.to_vec(),
+            types,
+        });
 
         assert_eq!(ui_config.break_names, ["short", "long"]);
     }

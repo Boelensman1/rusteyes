@@ -1,7 +1,7 @@
 use super::{
     Clock, DaemonRuntime, RuntimeInput, RuntimeSync, SyncEventBroadcaster, run_with_event_sources,
 };
-use crate::backend::{BackendActor, BackendCommand, DisableRequest, RuntimeEvent};
+use crate::backend::{BackendActor, BackendCommand, RuntimeEvent};
 use crate::config::{
     BreakTypeConfig, Breaks, Config, ConfigError, LockConfig, StartupConfig, SyncConfig,
     WarningColor,
@@ -15,8 +15,6 @@ use crate::ui::{RuntimeUi, StatusDisplay, UiCommand, UiNotification};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::str::FromStr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -227,133 +225,6 @@ fn break_start_failure_skips_pending_break_without_finishing_backend_break() {
 }
 
 #[test]
-fn disable_clears_pending_backend_break_without_locking() {
-    let (backend, commands) = ScriptedBackend::new([
-        RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10)),
-        RuntimeEvent::Disable(DisableRequest::For(Duration::from_secs(30))),
-        RuntimeEvent::Shutdown,
-    ])
-    .into_parts();
-
-    assert_eq!(run_config_with_backend(test_config(), backend), Ok(()));
-    assert_eq!(
-        received_commands(&commands),
-        vec![
-            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
-            BackendCommand::ClearBreak
-        ]
-    );
-}
-
-#[test]
-fn disable_clears_lock_after_current_break_request() {
-    let mut config = test_config();
-    _ = config.breaks.types.remove("long");
-    let (backend, commands) = test_backend();
-
-    assert_eq!(
-        run_config_with_steps(
-            config,
-            backend,
-            [
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-                backend_step(RuntimeEvent::LockAfterCurrentBreak),
-                backend_step(RuntimeEvent::Disable(DisableRequest::For(
-                    Duration::from_secs(30),
-                ))),
-                advance_clock(Duration::from_secs(30)),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(30))),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-                backend_step(RuntimeEvent::BreakFinished),
-            ],
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        received_commands(&commands),
-        vec![
-            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
-            BackendCommand::RequestLockAfterCurrentBreak,
-            BackendCommand::ClearBreak,
-            BackendCommand::StartBreak(scheduled_break("short", 2, 20)),
-            BackendCommand::FinishBreak { lock_after: false }
-        ]
-    );
-}
-
-#[test]
-fn finite_disable_suppresses_active_time_and_reenables_after_elapsed() {
-    let (backend, commands) = test_backend();
-
-    assert_eq!(
-        run_config_with_steps(
-            test_config(),
-            backend,
-            [
-                backend_step(RuntimeEvent::Disable(DisableRequest::For(
-                    Duration::from_secs(30),
-                ))),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100))),
-                advance_clock(Duration::from_secs(29)),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(29))),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-                advance_clock(Duration::from_secs(1)),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(10))),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            ],
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        received_commands(&commands),
-        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
-    );
-}
-
-#[test]
-fn finite_disable_expires_after_sleep_even_with_small_wake_tick() {
-    let (backend, commands) = test_backend();
-
-    assert_eq!(
-        run_config_with_steps(
-            test_config(),
-            backend,
-            [
-                backend_step(RuntimeEvent::Disable(DisableRequest::For(
-                    Duration::from_mins(30),
-                ))),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100))),
-                advance_clock(Duration::from_mins(31)),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(10))),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            ],
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        received_commands(&commands),
-        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
-    );
-}
-
-#[test]
-fn disable_until_restart_ignores_wall_clock_elapsed() {
-    let (backend, commands) = ScriptedBackend::new([
-        RuntimeEvent::Disable(DisableRequest::UntilRestart),
-        RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100)),
-        RuntimeEvent::WallClockElapsed(Duration::from_hours(1)),
-        RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100)),
-        RuntimeEvent::Shutdown,
-    ])
-    .into_parts();
-
-    assert_eq!(run_config_with_backend(test_config(), backend), Ok(()));
-    assert!(received_commands(&commands).is_empty());
-}
-
-#[test]
 fn manual_break_event_starts_configured_break_without_advancing_slots() {
     let (backend, commands) = ScriptedBackend::new([
         RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(9)),
@@ -371,58 +242,6 @@ fn manual_break_event_starts_configured_break_without_advancing_slots() {
         vec![
             BackendCommand::StartBreak(manual_break("long", 300)),
             BackendCommand::FinishBreak { lock_after: true },
-            BackendCommand::StartBreak(scheduled_break("short", 1, 20))
-        ]
-    );
-}
-
-#[test]
-fn manual_break_event_works_while_disabled_and_preserves_disable() {
-    let (backend, commands) = ScriptedBackend::new([
-        RuntimeEvent::Disable(DisableRequest::For(Duration::from_secs(30))),
-        RuntimeEvent::StartManualBreak(String::from("short")),
-        RuntimeEvent::BreakFinished,
-        RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100)),
-        RuntimeEvent::Shutdown,
-    ])
-    .into_parts();
-
-    assert_eq!(run_config_with_backend(test_config(), backend), Ok(()));
-    assert_eq!(
-        received_commands(&commands),
-        vec![
-            BackendCommand::StartBreak(manual_break("short", 20)),
-            BackendCommand::FinishBreak { lock_after: false }
-        ]
-    );
-}
-
-#[test]
-fn timed_disable_can_expire_during_manual_break() {
-    let (backend, commands) = test_backend();
-
-    assert_eq!(
-        run_config_with_steps(
-            test_config(),
-            backend,
-            [
-                backend_step(RuntimeEvent::Disable(DisableRequest::For(
-                    Duration::from_secs(30),
-                ))),
-                backend_step(RuntimeEvent::StartManualBreak(String::from("short"))),
-                advance_clock(Duration::from_secs(30)),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(30))),
-                backend_step(RuntimeEvent::BreakFinished),
-                backend_step(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            ],
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        received_commands(&commands),
-        vec![
-            BackendCommand::StartBreak(manual_break("short", 20)),
-            BackendCommand::FinishBreak { lock_after: false },
             BackendCommand::StartBreak(scheduled_break("short", 1, 20))
         ]
     );
@@ -659,62 +478,6 @@ fn local_short_manual_break_before_long_break_is_ignored_and_not_broadcast() {
             },
             broadcast_scheduled_break("long", 2),
         ]
-    );
-}
-
-#[test]
-fn local_disable_events_are_broadcast_to_sync_peers() {
-    let sync_broadcaster = RecordingSyncBroadcaster::default();
-    let (backend, commands) = ScriptedBackend::new([
-        RuntimeEvent::Disable(DisableRequest::For(Duration::from_secs(30))),
-        RuntimeEvent::Disable(DisableRequest::UntilRestart),
-        RuntimeEvent::Shutdown,
-    ])
-    .into_parts();
-
-    assert_eq!(
-        run_config_with_sync_broadcaster(test_config(), backend, &sync_broadcaster),
-        Ok(())
-    );
-    assert!(received_commands(&commands).is_empty());
-    assert_eq!(
-        sync_broadcaster.events(),
-        vec![
-            SyncEvent::DisableFor {
-                duration: Duration::from_secs(30),
-            },
-            SyncEvent::DisableUntilRestart,
-        ]
-    );
-}
-
-#[test]
-fn automatic_timed_disable_expiry_is_not_broadcast_to_sync_peers() {
-    let sync_broadcaster = RecordingSyncBroadcaster::default();
-    let (backend, commands) = test_backend();
-
-    assert_eq!(
-        run_config_with_steps_and_sync_broadcaster_and_ui(
-            test_config(),
-            backend,
-            &sync_broadcaster,
-            RuntimeUi::inactive(),
-            [
-                backend_step(RuntimeEvent::Disable(DisableRequest::For(
-                    Duration::from_secs(30),
-                ))),
-                advance_clock(Duration::from_secs(30)),
-                backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
-            ],
-        ),
-        Ok(())
-    );
-    assert!(received_commands(&commands).is_empty());
-    assert_eq!(
-        sync_broadcaster.events(),
-        vec![SyncEvent::DisableFor {
-            duration: Duration::from_secs(30),
-        }]
     );
 }
 
@@ -1353,66 +1116,6 @@ fn synced_break_tie_keeps_local_break_when_local_peer_id_is_lower()
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
             sync_input(incoming_break("short", "Look away", TEST_NOW_MS)?),
-        ],
-    )?;
-
-    assert_eq!(
-        received_commands(&commands),
-        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
-    );
-    Ok(())
-}
-
-#[test]
-fn remote_disable_event_clears_pending_break_without_rebroadcast()
--> Result<(), Box<dyn std::error::Error>> {
-    let sync_broadcaster = RecordingSyncBroadcaster::default();
-    let (backend, commands) = test_backend();
-
-    run_config_with_inputs_and_sync_broadcaster(
-        test_config(),
-        backend,
-        &sync_broadcaster,
-        [
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            sync_input(remote_sync_event(SyncEvent::DisableFor {
-                duration: Duration::from_secs(30),
-            })?),
-        ],
-    )?;
-
-    assert_eq!(
-        received_commands(&commands),
-        vec![
-            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
-            BackendCommand::ClearBreak,
-        ]
-    );
-    assert_eq!(
-        sync_broadcaster.events(),
-        vec![
-            SyncEvent::ActiveTimeElapsed {
-                elapsed: Duration::from_secs(10),
-            },
-            broadcast_scheduled_break("short", 1),
-        ]
-    );
-    Ok(())
-}
-
-#[test]
-fn remote_disable_until_restart_and_enable_control_scheduler()
--> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = test_backend();
-
-    run_config_with_inputs(
-        test_config(),
-        backend,
-        [
-            sync_input(remote_sync_event(SyncEvent::DisableUntilRestart)?),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            sync_input(remote_sync_event(SyncEvent::Enable)?),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
         ],
     )?;
 
@@ -2340,100 +2043,6 @@ fn manual_break_availability_updates_when_long_break_is_next()
 }
 
 #[test]
-fn disabling_during_pre_break_warning_clears_it() -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = test_backend();
-
-    run_config_with_inputs_and_ui(
-        test_config(),
-        backend,
-        RuntimeUi::inactive(),
-        [
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::Disable(DisableRequest::UntilRestart)),
-        ],
-    )?;
-
-    assert_eq!(
-        received_commands_with_warnings(&commands),
-        vec![
-            show_pre_break_warning(Duration::from_secs(5)),
-            BackendCommand::ClearPreBreakWarning,
-        ]
-    );
-    Ok(())
-}
-
-#[test]
-fn disabled_and_pending_states_suppress_pre_break_notifications()
--> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = test_backend();
-    let (ui, ui_commands) = recording_ui();
-
-    run_config_with_inputs_and_ui(
-        test_config(),
-        backend,
-        ui,
-        [
-            backend_input(RuntimeEvent::Disable(DisableRequest::UntilRestart)),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100))),
-            sync_input(remote_sync_event(SyncEvent::Enable)?),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-        ],
-    )?;
-
-    assert_eq!(
-        received_commands(&commands),
-        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
-    );
-    // The status line reflects the disable and the later re-enable, but no
-    // pre-break notification is shown while disabled or pending.
-    assert_eq!(
-        received_ui_commands(&ui_commands),
-        vec![
-            UiCommand::UpdateStatus(StatusDisplay::DisabledUntilRestart),
-            upcoming_break_status("short", Duration::from_secs(10)),
-        ]
-    );
-    Ok(())
-}
-
-#[test]
-fn timed_disable_shows_countdown_status_until_reenabled() -> Result<(), Box<dyn std::error::Error>>
-{
-    let (backend, _commands) = test_backend();
-    let (ui, ui_commands) = recording_ui();
-
-    run_config_with_steps_and_ui(
-        test_config(),
-        backend,
-        ui,
-        [
-            backend_step(RuntimeEvent::Disable(DisableRequest::For(
-                Duration::from_secs(3),
-            ))),
-            advance_clock(Duration::from_secs(1)),
-            backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
-            advance_clock(Duration::from_secs(1)),
-            backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
-            advance_clock(Duration::from_secs(1)),
-            backend_step(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
-        ],
-    )?;
-
-    assert_eq!(
-        received_ui_commands(&ui_commands),
-        vec![
-            UiCommand::UpdateStatus(StatusDisplay::DisabledFor(Duration::from_secs(3))),
-            UiCommand::UpdateStatus(StatusDisplay::DisabledFor(Duration::from_secs(2))),
-            UiCommand::UpdateStatus(StatusDisplay::DisabledFor(Duration::from_secs(1))),
-            upcoming_break_status("short", Duration::from_secs(10)),
-        ]
-    );
-    Ok(())
-}
-
-#[test]
 fn synced_active_time_can_trigger_pre_break_notification() -> Result<(), Box<dyn std::error::Error>>
 {
     let (backend, commands) = test_backend();
@@ -2482,23 +2091,6 @@ fn ui_events_use_local_runtime_control_path() {
         sync_broadcaster.events(),
         vec![broadcast_manual_break("long")]
     );
-}
-
-#[test]
-fn disabled_scheduler_suppresses_remote_active_time() -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = test_backend();
-
-    run_config_with_inputs(
-        test_config(),
-        backend,
-        [
-            backend_input(RuntimeEvent::Disable(DisableRequest::UntilRestart)),
-            sync_input(remote_active_time(Duration::from_secs(10))?),
-        ],
-    )?;
-
-    assert!(received_commands(&commands).is_empty());
-    Ok(())
 }
 
 #[test]
@@ -2638,93 +2230,6 @@ fn run_config_with_inputs_sync_broadcaster_ui_and_local_peer(
     }
 
     Ok(())
-}
-
-fn run_config_with_steps_and_sync_broadcaster_and_ui(
-    config: Config,
-    backend: BackendActor,
-    sync_broadcaster: &dyn SyncEventBroadcaster,
-    ui: RuntimeUi,
-    steps: impl IntoIterator<Item = TestRuntimeStep>,
-) -> Result<(), ConfigError> {
-    let schedule = BreakSchedule::try_from(config.breaks)?;
-    let sync_runtime = RuntimeSync::new(None, None, sync_broadcaster);
-    let now_ms = Arc::new(AtomicU64::new(TEST_NOW_MS));
-    let mut daemon = DaemonRuntime::new(
-        schedule,
-        backend,
-        sync_runtime,
-        ui,
-        Clock::Shared(Arc::clone(&now_ms)),
-    );
-
-    for step in steps {
-        match step {
-            TestRuntimeStep::Input(input) => {
-                if !daemon.handle_input(input) {
-                    break;
-                }
-            }
-            TestRuntimeStep::AdvanceClock(duration) => {
-                advance_test_clock(&now_ms, duration);
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn run_config_with_steps(
-    config: Config,
-    backend: BackendActor,
-    steps: impl IntoIterator<Item = TestRuntimeStep>,
-) -> Result<(), ConfigError> {
-    run_config_with_steps_and_sync_broadcaster_and_ui(
-        config,
-        backend,
-        &NOOP_SYNC_BROADCASTER_FOR_TEST,
-        RuntimeUi::inactive(),
-        steps,
-    )
-}
-
-fn run_config_with_steps_and_ui(
-    config: Config,
-    backend: BackendActor,
-    ui: RuntimeUi,
-    steps: impl IntoIterator<Item = TestRuntimeStep>,
-) -> Result<(), ConfigError> {
-    run_config_with_steps_and_sync_broadcaster_and_ui(
-        config,
-        backend,
-        &NOOP_SYNC_BROADCASTER_FOR_TEST,
-        ui,
-        steps,
-    )
-}
-
-enum TestRuntimeStep {
-    Input(RuntimeInput),
-    AdvanceClock(Duration),
-}
-
-fn step_input(event: RuntimeInput) -> TestRuntimeStep {
-    TestRuntimeStep::Input(event)
-}
-
-fn backend_step(event: RuntimeEvent) -> TestRuntimeStep {
-    step_input(backend_input(event))
-}
-
-fn advance_clock(duration: Duration) -> TestRuntimeStep {
-    TestRuntimeStep::AdvanceClock(duration)
-}
-
-fn advance_test_clock(now_ms: &AtomicU64, duration: Duration) {
-    let delta_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-    let now = now_ms.load(Ordering::Relaxed);
-
-    now_ms.store(now.saturating_add(delta_ms), Ordering::Relaxed);
 }
 
 struct ScriptedBackend {
@@ -2947,7 +2452,6 @@ fn test_config() -> Config {
             .into_iter()
             .collect::<BTreeMap<_, _>>(),
         },
-        disable_presets: vec![Duration::from_secs(30)],
         lock: LockConfig::default(),
         startup: StartupConfig::default(),
         sync: SyncConfig::default(),

@@ -286,7 +286,7 @@ fn disabled_transport_is_inert() -> Result<(), Box<dyn Error>> {
         })?,
         0
     );
-    assert!(!transport.send_event(remote_peer()?, SyncEvent::Enable)?);
+    assert!(!transport.send_event(remote_peer()?, SyncEvent::SchedulerReset)?);
     assert_eq!(transport.try_recv_event()?, None);
     assert!(transport.drain_events()?.is_empty());
 
@@ -310,7 +310,7 @@ fn loopback_transports_reject_mismatched_compatibility() -> Result<(), Box<dyn E
 
     expect_peer_rejected(&left, remote_peer()?)?;
     expect_peer_rejected(&right, local_peer()?)?;
-    assert_eq!(left.broadcast_event(SyncEvent::Enable)?, 0);
+    assert_eq!(left.broadcast_event(SyncEvent::SchedulerReset)?, 0);
     assert!(
         right
             .recv_event_timeout_for_test(Duration::from_millis(100))?
@@ -374,13 +374,13 @@ fn directed_send_delivers_only_to_requested_authenticated_peer() -> Result<(), B
     expect_peer_authenticated(&right, local_peer()?)?;
     expect_peer_authenticated(&third, local_peer()?)?;
 
-    assert!(left.send_event(remote_peer()?, SyncEvent::Enable)?);
+    assert!(left.send_event(remote_peer()?, SyncEvent::SchedulerReset)?);
 
     assert_eq!(
         expect_domain_event(&right)?,
         SyncTransportEvent::Domain {
             peer_id: local_peer()?,
-            event: SyncEvent::Enable,
+            event: SyncEvent::SchedulerReset,
         }
     );
     assert!(
@@ -396,7 +396,7 @@ fn directed_send_delivers_only_to_requested_authenticated_peer() -> Result<(), B
 fn directed_send_returns_false_for_unknown_peer() -> Result<(), Box<dyn Error>> {
     let left = SyncTransport::start_for_test(local_peer()?, &shared_secret())?;
 
-    assert!(!left.send_event(remote_peer()?, SyncEvent::Enable)?);
+    assert!(!left.send_event(remote_peer()?, SyncEvent::SchedulerReset)?);
 
     Ok(())
 }
@@ -410,7 +410,7 @@ fn domain_event_before_authenticated_hello_is_rejected() -> Result<(), Box<dyn E
 
     let endpoint = expect_client_connected(&mut client_binding.event_receiver)?;
     let payload = encode_authenticated(
-        &SyncMessage::event(remote_peer()?, 1, SyncEvent::Enable),
+        &SyncMessage::event(remote_peer()?, 1, SyncEvent::SchedulerReset),
         &shared_secret(),
     )?;
 
@@ -440,7 +440,7 @@ fn authenticated_endpoint_rejects_spoofed_sender() -> Result<(), Box<dyn Error>>
     expect_peer_authenticated(&right, local_peer()?)?;
 
     let payload = encode_authenticated(
-        &SyncMessage::event(local_peer()?, 1, SyncEvent::Enable),
+        &SyncMessage::event(local_peer()?, 1, SyncEvent::SchedulerReset),
         &shared_secret(),
     )?;
 
@@ -467,7 +467,7 @@ fn authenticated_endpoint_rejects_replayed_sequence() -> Result<(), Box<dyn Erro
     expect_peer_authenticated(&right, local_peer()?)?;
 
     let replayed_payload = encode_authenticated(
-        &SyncMessage::event(remote_peer()?, 1, SyncEvent::Enable),
+        &SyncMessage::event(remote_peer()?, 1, SyncEvent::SchedulerReset),
         &shared_secret(),
     )?;
 
@@ -479,7 +479,7 @@ fn authenticated_endpoint_rejects_replayed_sequence() -> Result<(), Box<dyn Erro
         expect_domain_event(&left)?,
         SyncTransportEvent::Domain {
             peer_id: remote_peer()?,
-            event: SyncEvent::Enable,
+            event: SyncEvent::SchedulerReset,
         }
     );
 
@@ -493,7 +493,7 @@ fn authenticated_endpoint_rejects_replayed_sequence() -> Result<(), Box<dyn Erro
     );
 
     let fresh_payload = encode_authenticated(
-        &SyncMessage::event(remote_peer()?, 2, SyncEvent::DisableUntilRestart),
+        &SyncMessage::event(remote_peer()?, 2, SyncEvent::SchedulerReset),
         &shared_secret(),
     )?;
 
@@ -505,7 +505,7 @@ fn authenticated_endpoint_rejects_replayed_sequence() -> Result<(), Box<dyn Erro
         expect_domain_event(&left)?,
         SyncTransportEvent::Domain {
             peer_id: remote_peer()?,
-            event: SyncEvent::DisableUntilRestart,
+            event: SyncEvent::SchedulerReset,
         }
     );
 

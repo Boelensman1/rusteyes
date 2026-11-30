@@ -10,7 +10,7 @@
 
 - The countdown is "running" while the runtime holds `pre_break_notice` state
   (`DaemonRuntime::pre_break_countdown_running`). Anything that clears the
-  notice (break start, disable, manual break, synced break, peer
+  notice (break start, manual break, synced break, peer
   `SchedulerReset`) also ends the countdown.
 - While it runs, the scheduler advances on local `WallClockElapsed` ticks
   instead of active time. Local and synced `ActiveTimeElapsed` events still
