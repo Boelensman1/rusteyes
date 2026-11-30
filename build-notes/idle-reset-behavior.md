@@ -32,6 +32,8 @@
 - Overlay break polling remains unchanged and does not emit idle reset events.
 - Active-time scheduling still counts observed active samples only; sleep does
   not add active time toward starting a break.
+- Idle resets are suspended while the pre-break countdown is showing (see
+  `fixed-pre-break-countdown`).
 
 ## Cleanup
 

@@ -1859,7 +1859,7 @@ fn pre_break_notification_fires_once_when_notice_window_is_reached()
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(4))),
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(1))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(1))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
         ],
     )?;
 
@@ -1891,12 +1891,12 @@ fn pre_break_notification_updates_once_for_final_warning() -> Result<(), Box<dyn
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(29))),
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(1))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
         ],
     )?;
 
@@ -1939,9 +1939,9 @@ fn pre_break_notification_uses_configured_leads() -> Result<(), Box<dyn std::err
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(70))),
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(20))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(15))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(20))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(15))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(10))),
         ],
     )?;
 
@@ -1975,8 +1975,8 @@ fn pre_break_notification_jumps_to_remaining_time_when_leads_are_skipped()
         ui,
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_mins(1))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(57))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(3))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(57))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(3))),
         ],
     )?;
 
@@ -2029,7 +2029,7 @@ fn pre_break_notification_uses_half_interval_lead_for_short_schedules()
         ui,
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
         ],
     )?;
 
@@ -2060,8 +2060,8 @@ fn pre_break_notification_uses_five_second_boundary_for_twenty_second_schedule()
         ui,
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
         ],
     )?;
 
@@ -2085,19 +2085,29 @@ fn pre_break_notification_uses_five_second_boundary_for_twenty_second_schedule()
 }
 
 #[test]
-fn idle_reset_clears_pre_break_notification_and_resets_upcoming_break_display()
+fn pre_break_countdown_runs_on_wall_clock_and_ignores_idle_and_activity()
 -> Result<(), Box<dyn std::error::Error>> {
     let (backend, commands) = test_backend();
     let (ui, ui_commands) = recording_ui();
+    let mut config = test_config_with_reset_after_idle(Some(Duration::from_secs(5)));
+    config.breaks.pre_break_notice = crate::config::DEFAULT_PRE_BREAK_NOTICE.to_vec();
 
     run_config_with_inputs_and_ui(
-        test_config_with_reset_after_idle(Some(Duration::from_secs(5))),
+        config,
         backend,
         ui,
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            // Idle long enough to reset active time: ignored once the countdown runs.
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
             backend_input(RuntimeEvent::IdleTimeElapsed(Duration::from_secs(5))),
+            // Activity neither speeds up nor double-counts the countdown.
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(1))),
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(2))),
+            backend_input(RuntimeEvent::IdleTimeElapsed(Duration::from_secs(2))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(1))),
         ],
     )?;
 
@@ -2106,17 +2116,37 @@ fn idle_reset_clears_pre_break_notification_and_resets_upcoming_break_display()
         vec![
             show_pre_break_warning(Duration::from_secs(5)),
             BackendCommand::ClearPreBreakWarning,
-            show_pre_break_warning(Duration::from_secs(5)),
+            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
         ]
     );
     assert_eq!(
         received_ui_commands(&ui_commands),
         vec![
             upcoming_break_status("short", Duration::from_secs(5)),
-            upcoming_break_status("short", Duration::from_secs(10)),
-            upcoming_break_status("short", Duration::from_secs(5)),
+            upcoming_break_status("short", Duration::from_secs(4)),
+            upcoming_break_status("short", Duration::from_secs(3)),
+            upcoming_break_status("short", Duration::from_secs(1)),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn wall_clock_ticks_before_the_countdown_do_not_advance_breaks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(4))),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(4))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(10))),
+        ],
+    )?;
+
+    assert!(received_commands_with_warnings(&commands).is_empty());
     Ok(())
 }
 
@@ -2154,7 +2184,7 @@ fn pre_break_notification_resets_after_break_finishes() -> Result<(), Box<dyn st
         ui,
         [
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
-            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
             backend_input(RuntimeEvent::BreakFinished),
             backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(5))),
         ],
@@ -2832,12 +2862,16 @@ fn test_config() -> Config {
 fn test_config_with_reset_after_idle(reset_after_idle: Option<Duration>) -> Config {
     let mut config = test_config();
     config.breaks.reset_after_idle = reset_after_idle;
+    // The pre-break countdown suspends idle resets; keep it out of the way.
+    config.breaks.pre_break_notice = Vec::new();
     config
 }
 
 fn test_config_with_reset_count_after_idle(reset_count_after_idle: Option<Duration>) -> Config {
     let mut config = test_config();
     config.breaks.reset_count_after_idle = reset_count_after_idle;
+    // The pre-break countdown suspends idle resets; keep it out of the way.
+    config.breaks.pre_break_notice = Vec::new();
     config
 }
 

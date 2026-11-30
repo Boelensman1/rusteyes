@@ -427,6 +427,9 @@
   display, shown with the edge glow (macOS helper protocol v11 adds
   `breakName`; X11 draws seven-segment digits). The first-show sound moved to
   the backends. Other desktop notifications are unchanged.
+- Completed `fixed-pre-break-countdown`: once the pre-break warning is shown,
+  the scheduler advances on wall-clock time and ignores activity and idle
+  resets, so the break always starts when the countdown reaches zero.
 - Completed `macos-helper-restart`: a failed macOS helper is killed (releasing
   its input tap) and restarted, up to 3 times in 10 minutes, instead of
   shutting RustEyes down. A break still running is shown again with its
@@ -673,6 +676,8 @@
 - Manual verification of the pre-break center card is pending on macOS and
   X11 (placement on every display, countdown, sound, click-through, focus,
   screen-share exclusion, clearing on break start).
+- `make check` (335 tests) passes after making the pre-break countdown run on
+  wall-clock time; manual verification on macOS and X11 is pending.
 
 ## Notes
 

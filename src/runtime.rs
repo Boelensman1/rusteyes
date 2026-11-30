@@ -505,6 +505,12 @@ impl<'a> DaemonRuntime<'a> {
             &SyncEvent::ActiveTimeElapsed { elapsed },
         );
 
+        // Once the pre-break countdown is showing, it runs on wall-clock time
+        // (see `advance_wall_clock`), so activity no longer moves it.
+        if self.pre_break_countdown_running() {
+            return true;
+        }
+
         let elapsed = self.combined_activity.active_elapsed(elapsed);
         if elapsed.is_zero() {
             return true;
@@ -529,6 +535,11 @@ impl<'a> DaemonRuntime<'a> {
     }
 
     fn advance_idle(&mut self, elapsed: Duration) {
+        // Going idle during the pre-break countdown must not cancel the break.
+        if self.pre_break_countdown_running() {
+            return;
+        }
+
         let reset_count = self.break_count_idle_reset.advance(elapsed);
         let reset_active_time = self.active_time_idle_reset.advance(elapsed);
 
@@ -864,6 +875,10 @@ impl<'a> DaemonRuntime<'a> {
             self.enable(SyncPropagation::Suppress);
         }
 
+        if self.pre_break_countdown_running() {
+            return self.advance_active(elapsed, SyncPropagation::Broadcast);
+        }
+
         self.update_status_display();
         true
     }
@@ -987,6 +1002,13 @@ impl<'a> DaemonRuntime<'a> {
     fn pre_break_notice_lead(&self) -> Option<Duration> {
         let longest = self.scheduler.pre_break_notice().first().copied()?;
         Some(std::cmp::min(longest, self.scheduler.after_active() / 2))
+    }
+
+    /// Whether the pre-break warning is showing. From then on the countdown
+    /// advances with wall-clock time and ignores activity and idle resets, so
+    /// the break always starts when the countdown reaches zero.
+    const fn pre_break_countdown_running(&self) -> bool {
+        self.pre_break_notice.is_some()
     }
 
     fn clear_pre_break_notice(&mut self) {
