@@ -5,6 +5,7 @@
 
 use super::layout::{remaining_time_text, x11_text_bytes};
 use super::{MonitorGeometry, X11OverlayError, X11Screen, generate_id, x11};
+use crate::config::WarningColor;
 use std::time::Duration;
 use x11rb::COPY_FROM_PARENT;
 use x11rb::protocol::shape::{ConnectionExt as ShapeConnectionExt, SK, SO};
@@ -18,10 +19,8 @@ const CARD_WIDTH: u16 = 480;
 const CARD_HEIGHT: u16 = 230;
 const CARD_BORDER: u16 = 3;
 const CARD_PIXEL: u32 = 0x001A_1A1A;
-const BORDER_PIXEL: u32 = 0x00FF_8C00;
 const TITLE_PIXEL: u32 = 0x00FF_FFFF;
 const HINT_PIXEL: u32 = 0x00B0_B0B0;
-const DIGIT_PIXEL: u32 = 0x00FF_8C00;
 const TITLE_BASELINE: i16 = 48;
 const DIGITS_TOP: i32 = 72;
 const HINT_BASELINE: i16 = 210;
@@ -47,6 +46,8 @@ const DIGIT_GAP: i32 = 16;
 
 pub(super) struct PreBreakCard {
     windows: Vec<Window>,
+    /// The break type's warning colour, used for the border and digits.
+    accent_pixel: u32,
     card_gc: Gcontext,
     title_gc: Gcontext,
     hint_gc: Gcontext,
@@ -68,9 +69,11 @@ impl PreBreakCard {
         connection: &RustConnection,
         screen: X11Screen,
         break_name: &str,
+        color: WarningColor,
     ) -> Result<Self, X11OverlayError> {
         let mut card = Self {
             windows: Vec::new(),
+            accent_pixel: color.rgb(),
             card_gc: generate_id(connection, "generate pre-break card graphics context")?,
             title_gc: generate_id(connection, "generate pre-break title graphics context")?,
             hint_gc: generate_id(connection, "generate pre-break hint graphics context")?,
@@ -95,7 +98,7 @@ impl PreBreakCard {
             (card.card_gc, CARD_PIXEL, None),
             (card.title_gc, TITLE_PIXEL, Some(title_font)),
             (card.hint_gc, HINT_PIXEL, Some(hint_font)),
-            (card.digit_gc, DIGIT_PIXEL, None),
+            (card.digit_gc, card.accent_pixel, None),
         ] {
             let mut aux = CreateGCAux::new().foreground(pixel).background(CARD_PIXEL);
             if let Some(font) = font {
@@ -136,7 +139,7 @@ impl PreBreakCard {
                 COPY_FROM_PARENT,
                 &CreateWindowAux::new()
                     .background_pixel(CARD_PIXEL)
-                    .border_pixel(BORDER_PIXEL)
+                    .border_pixel(self.accent_pixel)
                     .override_redirect(1_u32),
             ),
         )?;

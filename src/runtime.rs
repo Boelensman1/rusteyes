@@ -942,7 +942,8 @@ impl<'a> DaemonRuntime<'a> {
             return;
         };
 
-        let Some(notice_lead) = self.pre_break_notice_lead() else {
+        let break_name = upcoming_break.scheduled_break.name.as_str();
+        let Some(notice_lead) = self.pre_break_notice_lead(break_name) else {
             return;
         };
 
@@ -962,9 +963,13 @@ impl<'a> DaemonRuntime<'a> {
             return;
         };
 
+        let color = self
+            .scheduler
+            .warning_color(&upcoming_break.scheduled_break.name);
         self.handle_command(BackendCommand::ShowPreBreakWarning {
             break_name: upcoming_break.scheduled_break.name,
             starts_after,
+            color,
         });
         self.pre_break_notice = Some(PreBreakNoticeState {
             notified_break,
@@ -986,7 +991,7 @@ impl<'a> DaemonRuntime<'a> {
         }
 
         let next_update = next_pre_break_notice_update(
-            self.scheduler.pre_break_notice(),
+            self.scheduler.pre_break_notice(&notified_break.name),
             pre_break_notice.starts_after,
         )?;
 
@@ -999,8 +1004,13 @@ impl<'a> DaemonRuntime<'a> {
 
     /// The notice window opens at the longest configured lead, capped at half
     /// the active interval so short schedules are not permanently in notice.
-    fn pre_break_notice_lead(&self) -> Option<Duration> {
-        let longest = self.scheduler.pre_break_notice().first().copied()?;
+    /// Each break type may configure its own leads.
+    fn pre_break_notice_lead(&self, break_name: &str) -> Option<Duration> {
+        let longest = self
+            .scheduler
+            .pre_break_notice(break_name)
+            .first()
+            .copied()?;
         Some(std::cmp::min(longest, self.scheduler.after_active() / 2))
     }
 

@@ -3,7 +3,7 @@ use crate::backend::{
     BackendActor, BackendActorSpawnError, BackendCommand, BackendCommandReceiver,
     BackendEventSender, BackendWait, RuntimeEvent, wait_for_command_or_timeout,
 };
-use crate::config::LockConfig;
+use crate::config::{LockConfig, WarningColor};
 use crate::lock_command::{LockCommand, LockCommandError, start_lock_command};
 use crate::scheduler::ScheduledBreak;
 use crate::x11_overlay::{X11Overlay, X11OverlayError, X11PreBreakWarning, X11Screen};
@@ -236,7 +236,12 @@ impl X11ActivityBackend {
         )
     }
 
-    fn show_pre_break_warning(&mut self, break_name: &str, starts_after: Duration) {
+    fn show_pre_break_warning(
+        &mut self,
+        break_name: &str,
+        color: WarningColor,
+        starts_after: Duration,
+    ) {
         // The warning only leads up to a break; never draw it over one.
         if self.active_break.is_some() || self.pending_break.is_some() {
             return;
@@ -244,14 +249,20 @@ impl X11ActivityBackend {
 
         let now = Instant::now();
         if let Some(warning) = &mut self.pre_break_warning {
-            warning.refresh(starts_after, now);
-            return;
+            if warning.shows(break_name, color) {
+                warning.refresh(starts_after, now);
+                return;
+            }
+            // A different break is now upcoming: rebuild with its name and
+            // colour.
+            self.clear_pre_break_warning();
         }
 
         match X11PreBreakWarning::show(
             &self.activity.connection,
             self.activity.screen,
             break_name,
+            color,
             starts_after,
             now,
         ) {
@@ -416,8 +427,9 @@ impl X11ActivityBackend {
             BackendCommand::ShowPreBreakWarning {
                 break_name,
                 starts_after,
+                color,
             } => {
-                self.show_pre_break_warning(&break_name, starts_after);
+                self.show_pre_break_warning(&break_name, color, starts_after);
             }
             BackendCommand::ClearPreBreakWarning => self.clear_pre_break_warning(),
         }

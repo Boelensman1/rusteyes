@@ -4,6 +4,7 @@ use super::{
 use crate::backend::{BackendActor, BackendCommand, DisableRequest, RuntimeEvent};
 use crate::config::{
     BreakTypeConfig, Breaks, Config, ConfigError, LockConfig, StartupConfig, SyncConfig,
+    WarningColor,
 };
 use crate::scheduler::{BreakOrigin, BreakSchedule, ScheduledBreak};
 use crate::sync_protocol::{
@@ -1993,6 +1994,84 @@ fn pre_break_notification_jumps_to_remaining_time_when_leads_are_skipped()
 }
 
 #[test]
+fn break_type_pre_break_notice_and_color_override_the_global_ones()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+    let (ui, _ui_commands) = recording_ui();
+    let mut config = test_config_with_after_active(Duration::from_mins(2));
+    let long_color = WarningColor::from_rgb(0x0012_3456);
+    if let Some(long) = config.breaks.types.get_mut("long") {
+        long.pre_break_notice = Some(vec![Duration::from_secs(20), Duration::from_mins(1)]);
+        long.warning_color = Some(long_color);
+    }
+
+    run_config_with_inputs_and_ui(
+        config,
+        backend,
+        ui,
+        [
+            // Short break: global 30s and 5s leads.
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(90))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(25))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(5))),
+            backend_input(RuntimeEvent::BreakFinished),
+            // Long break: its own 1m and 20s leads. Once wall-clock ticks have
+            // been seen, active time is capped by them, so tick first.
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_mins(1))),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_mins(1))),
+            backend_input(RuntimeEvent::WallClockElapsed(Duration::from_secs(40))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands_with_warnings(&commands),
+        vec![
+            show_pre_break_warning(Duration::from_secs(30)),
+            show_pre_break_warning(Duration::from_secs(5)),
+            BackendCommand::ClearPreBreakWarning,
+            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
+            BackendCommand::FinishBreak { lock_after: false },
+            show_pre_break_warning_with_color("long", Duration::from_mins(1), long_color),
+            show_pre_break_warning_with_color("long", Duration::from_secs(20), long_color),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_break_type_pre_break_notice_disables_its_warning() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (backend, commands) = test_backend();
+    let (ui, _ui_commands) = recording_ui();
+    let mut config = test_config_with_after_active(Duration::from_mins(1));
+    if let Some(short) = config.breaks.types.get_mut("short") {
+        short.pre_break_notice = Some(Vec::new());
+    }
+
+    run_config_with_inputs_and_ui(
+        config,
+        backend,
+        ui,
+        [
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(30))),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(30))),
+            backend_input(RuntimeEvent::BreakFinished),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(30))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands_with_warnings(&commands),
+        vec![
+            BackendCommand::StartBreak(scheduled_break("short", 1, 20)),
+            BackendCommand::FinishBreak { lock_after: false },
+            show_pre_break_warning_for("long", Duration::from_secs(30)),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn empty_pre_break_notice_list_disables_notifications() -> Result<(), Box<dyn std::error::Error>> {
     let (backend, commands) = test_backend();
     let (ui, _ui_commands) = recording_ui();
@@ -2712,10 +2791,26 @@ fn show_pre_break_warning(starts_after: Duration) -> BackendCommand {
     show_pre_break_warning_for("short", starts_after)
 }
 
+/// The test config leaves warning colours unset, so they come from the
+/// palette by interval rank: short first, long second.
 fn show_pre_break_warning_for(break_name: &str, starts_after: Duration) -> BackendCommand {
+    let color = match break_name {
+        "short" => WarningColor::PALETTE[0],
+        "long" => WarningColor::PALETTE[1],
+        other => panic!("no palette colour for test break type {other}"),
+    };
+    show_pre_break_warning_with_color(break_name, starts_after, color)
+}
+
+fn show_pre_break_warning_with_color(
+    break_name: &str,
+    starts_after: Duration,
+    color: WarningColor,
+) -> BackendCommand {
     BackendCommand::ShowPreBreakWarning {
         break_name: break_name.to_owned(),
         starts_after,
+        color,
     }
 }
 
@@ -2892,6 +2987,8 @@ fn break_type(
         duration: Duration::from_secs(duration_secs),
         messages: vec![message.to_owned()],
         autolock,
+        pre_break_notice: None,
+        warning_color: None,
     }
 }
 

@@ -2,7 +2,9 @@ use super::{
     BreakOrigin, BreakRule, BreakSchedule, BreakScheduler, DEFAULT_BREAK_MESSAGE, ScheduledBreak,
     SchedulerPosition, UpcomingScheduledBreak,
 };
-use crate::config::{BreakTypeConfig, Breaks, Config, ConfigError, DEFAULT_BREAK_AFTER_ACTIVE};
+use crate::config::{
+    BreakTypeConfig, Breaks, Config, ConfigError, DEFAULT_BREAK_AFTER_ACTIVE, WarningColor,
+};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -752,6 +754,8 @@ fn break_rule(messages: &[&str]) -> BreakRule {
             .map(|message| (*message).to_owned())
             .collect(),
         autolock: false,
+        pre_break_notice: None,
+        warning_color: None,
     }
 }
 
@@ -822,5 +826,59 @@ fn break_type(name: &str, interval: usize, duration_secs: u64) -> BreakTypeConfi
         duration: Duration::from_secs(duration_secs),
         messages: vec![format!("Take a {name} break")],
         autolock: false,
+        pre_break_notice: None,
+        warning_color: None,
     }
+}
+
+#[test]
+fn break_types_without_a_color_take_one_from_the_palette_by_interval_rank()
+-> Result<(), Box<dyn std::error::Error>> {
+    let explicit = WarningColor::from_rgb(0x0012_3456);
+    let mut long = break_type("long", 4, 300);
+    long.warning_color = Some(explicit);
+    let schedule = BreakSchedule::try_from(Breaks {
+        types: [
+            (String::from("short"), break_type("short", 1, 20)),
+            (String::from("medium"), break_type("medium", 2, 60)),
+            (String::from("long"), long),
+        ]
+        .into_iter()
+        .collect(),
+        ..Breaks::default()
+    })?;
+    let scheduler = BreakScheduler::new(schedule);
+
+    assert_eq!(scheduler.warning_color("short"), WarningColor::PALETTE[0]);
+    assert_eq!(scheduler.warning_color("medium"), WarningColor::PALETTE[1]);
+    assert_eq!(scheduler.warning_color("long"), explicit);
+    Ok(())
+}
+
+#[test]
+fn break_type_pre_break_notice_overrides_the_global_leads_sorted_longest_first()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut long = break_type("long", 2, 300);
+    long.pre_break_notice = Some(vec![Duration::from_secs(10), Duration::from_mins(2)]);
+    let schedule = BreakSchedule::try_from(Breaks {
+        pre_break_notice: vec![Duration::from_secs(5), Duration::from_secs(30)],
+        types: [
+            (String::from("short"), break_type("short", 1, 20)),
+            (String::from("long"), long),
+        ]
+        .into_iter()
+        .collect(),
+        ..Breaks::default()
+    })?;
+    let scheduler = BreakScheduler::new(schedule);
+
+    assert_eq!(
+        scheduler.pre_break_notice("short"),
+        [Duration::from_secs(30), Duration::from_secs(5)]
+    );
+    assert_eq!(
+        scheduler.pre_break_notice("long"),
+        [Duration::from_mins(2), Duration::from_secs(10)]
+    );
+    Ok(())
 }

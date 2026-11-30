@@ -1,10 +1,10 @@
 use super::{
     BreakTypeConfig, Config, ConfigError, ConfigLoadError, DEFAULT_BREAK_AFTER_ACTIVE,
     DEFAULT_BREAK_COUNT_RESET_AFTER_IDLE, DEFAULT_BREAK_RESET_AFTER_IDLE, DEFAULT_DISABLE_PRESETS,
-    DEFAULT_LONG_BREAK_DURATION, DEFAULT_LONG_BREAK_INTERVAL, DEFAULT_PRE_BREAK_NOTICE,
-    DEFAULT_SHORT_BREAK_DURATION, DEFAULT_SHORT_BREAK_INTERVAL, LockConfig,
-    MIN_SYNC_SHARED_SECRET_LENGTH, SharedSecret, StartupConfig, SyncConfig, default_config_yaml,
-    write_default_config,
+    DEFAULT_LONG_BREAK_DURATION, DEFAULT_LONG_BREAK_INTERVAL, DEFAULT_LONG_BREAK_WARNING_COLOR,
+    DEFAULT_PRE_BREAK_NOTICE, DEFAULT_SHORT_BREAK_DURATION, DEFAULT_SHORT_BREAK_INTERVAL,
+    DEFAULT_SHORT_BREAK_WARNING_COLOR, LockConfig, MIN_SYNC_SHARED_SECRET_LENGTH, SharedSecret,
+    StartupConfig, SyncConfig, WarningColor, default_config_yaml, write_default_config,
 };
 use std::error::Error;
 use std::fs;
@@ -143,6 +143,8 @@ fn rejects_empty_break_type_name() {
             duration: Duration::from_secs(1),
             messages: vec![String::from("Rest")],
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -165,6 +167,8 @@ fn rejects_whitespace_padded_break_type_name() {
             duration: Duration::from_secs(1),
             messages: vec![String::from("Rest")],
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -186,6 +190,8 @@ fn rejects_zero_break_interval() {
             duration: Duration::from_secs(1),
             messages: vec![String::from("Rest")],
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -207,6 +213,8 @@ fn rejects_duplicate_break_interval() {
             duration: Duration::from_secs(1),
             messages: vec![String::from("Rest longer")],
             autolock: true,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -230,6 +238,8 @@ fn rejects_zero_break_duration() {
             duration: Duration::ZERO,
             messages: vec![String::from("Rest longer")],
             autolock: true,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -251,6 +261,8 @@ fn rejects_empty_break_messages() {
             duration: DEFAULT_SHORT_BREAK_DURATION,
             messages: Vec::new(),
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -272,6 +284,8 @@ fn rejects_blank_break_message() {
             duration: DEFAULT_SHORT_BREAK_DURATION,
             messages: vec![String::from("Look away"), String::from("   ")],
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
 
@@ -748,6 +762,121 @@ fn rejects_duplicate_pre_break_notice() {
         config.validate(),
         Err(ConfigError::DuplicatePreBreakNotice {
             duration: Duration::from_secs(30)
+        })
+    );
+}
+
+#[test]
+fn default_break_types_have_distinct_warning_colors() {
+    let config = Config::default();
+
+    assert_eq!(
+        config.breaks.types["short"].warning_color,
+        Some(DEFAULT_SHORT_BREAK_WARNING_COLOR)
+    );
+    assert_eq!(
+        config.breaks.types["long"].warning_color,
+        Some(DEFAULT_LONG_BREAK_WARNING_COLOR)
+    );
+    assert_ne!(
+        DEFAULT_SHORT_BREAK_WARNING_COLOR,
+        DEFAULT_LONG_BREAK_WARNING_COLOR
+    );
+}
+
+#[test]
+fn yaml_accepts_break_type_warning_color_and_pre_break_notice() -> Result<(), Box<dyn Error>> {
+    let config = Config::from_yaml_str(
+        r"
+breaks:
+  types:
+    short:
+      interval: 1
+      duration: '20s'
+      messages: ['Rest']
+    long:
+      interval: 3
+      duration: '5m'
+      messages: ['Rest longer']
+      warning_color: '#1E90ff'
+      pre_break_notice: ['2m', '30s']
+",
+    )?;
+
+    let short = &config.breaks.types["short"];
+    assert_eq!(short.warning_color, None);
+    assert_eq!(short.pre_break_notice, None);
+    let long = &config.breaks.types["long"];
+    assert_eq!(
+        long.warning_color,
+        Some(WarningColor::from_rgb(0x001E_90FF))
+    );
+    assert_eq!(
+        long.pre_break_notice,
+        Some(vec![Duration::from_mins(2), Duration::from_secs(30)])
+    );
+    Ok(())
+}
+
+#[test]
+fn yaml_rejects_malformed_warning_color() {
+    for color in ["1e90ff", "#1e90f", "#1e90ffaa", "#ggggggg", "blue"] {
+        let yaml = format!(
+            r"
+breaks:
+  types:
+    short:
+      interval: 1
+      duration: '20s'
+      messages: ['Rest']
+      warning_color: '{color}'
+"
+        );
+
+        assert!(
+            Config::from_yaml_str(&yaml).is_err(),
+            "accepted warning color {color:?}"
+        );
+    }
+}
+
+#[test]
+fn warning_color_round_trips_as_lowercase_hex() {
+    assert_eq!(WarningColor::from_rgb(0x001E_90FF).to_string(), "#1e90ff");
+    assert_eq!(
+        WarningColor::from_rgb(0x00FF_8C00).scaled(128),
+        WarningColor::from_rgb(0x007F_4600)
+    );
+}
+
+#[test]
+fn rejects_zero_break_type_pre_break_notice() {
+    let mut config = Config::default();
+    if let Some(long) = config.breaks.types.get_mut("long") {
+        long.pre_break_notice = Some(vec![Duration::ZERO]);
+    }
+
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::ZeroBreakTypePreBreakNotice {
+            name: String::from("long"),
+            index: 0
+        })
+    );
+}
+
+#[test]
+fn rejects_duplicate_break_type_pre_break_notice() {
+    let mut config = Config::default();
+    if let Some(long) = config.breaks.types.get_mut("long") {
+        long.pre_break_notice = Some(vec![Duration::from_mins(1), Duration::from_mins(1)]);
+    }
+
+    assert_eq!(
+        config.validate(),
+        Err(ConfigError::DuplicateBreakTypePreBreakNotice {
+            name: String::from("long"),
+            duration: Duration::from_mins(1)
         })
     );
 }

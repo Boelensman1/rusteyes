@@ -3,7 +3,7 @@ use crate::backend::{
     BackendActor, BackendActorSpawnError, BackendCommand, BackendCommandReceiver,
     BackendEventSender, BackendWait, RuntimeEvent, wait_for_command_or_timeout,
 };
-use crate::config::LockConfig;
+use crate::config::{LockConfig, WarningColor};
 use crate::lock_command::{LockCommand, LockCommandError, start_lock_command};
 use crate::scheduler::{BreakOrigin, ScheduledBreak};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{info, trace, warn};
 
-const PROTOCOL_VERSION: u16 = 11;
+const PROTOCOL_VERSION: u16 = 12;
 const HELPER_PATH_ENV: &str = "RUSTEYES_MACOS_HELPER";
 const DEVELOPMENT_HELPER_PATH: &str = "helpers/macos-helper/.build/debug/rusteyes-macos-helper";
 const BUNDLED_HELPER_PATH_FROM_EXE: &str = "../Resources/rusteyes-macos-helper";
@@ -940,6 +940,9 @@ enum DaemonMessage {
         break_name: String,
         #[serde(rename = "startsAfterMs")]
         starts_after_ms: u64,
+        /// The break type's warning colour as `0xRRGGBB`.
+        #[serde(rename = "colorRgb")]
+        color_rgb: u32,
     },
     ClearPreBreakWarning,
     PollActivity,
@@ -965,9 +968,11 @@ impl From<BackendCommand> for DaemonMessage {
             BackendCommand::ShowPreBreakWarning {
                 break_name,
                 starts_after,
+                color,
             } => Self::ShowPreBreakWarning {
                 break_name,
                 starts_after_ms: duration_millis(starts_after),
+                color_rgb: color.rgb(),
             },
             BackendCommand::ClearPreBreakWarning => Self::ClearPreBreakWarning,
         }
@@ -1697,6 +1702,7 @@ mod tests {
         session.send_command(BackendCommand::ShowPreBreakWarning {
             break_name: String::from("short"),
             starts_after: Duration::from_millis(29_500),
+            color: WarningColor::from_rgb(0x00BF_5AF2),
         })?;
         session.send_command(BackendCommand::ClearPreBreakWarning)?;
 
@@ -1705,13 +1711,14 @@ mod tests {
             vec![
                 DaemonMessage::ShowPreBreakWarning {
                     break_name: String::from("short"),
-                    starts_after_ms: 29_500
+                    starts_after_ms: 29_500,
+                    color_rgb: 0x00BF_5AF2,
                 },
                 DaemonMessage::ClearPreBreakWarning,
             ]
         );
         assert!(String::from_utf8(output)?.contains(
-            r#"{"type":"showPreBreakWarning","breakName":"short","startsAfterMs":29500}"#
+            r#"{"type":"showPreBreakWarning","breakName":"short","startsAfterMs":29500,"colorRgb":12540658}"#
         ));
         Ok(())
     }

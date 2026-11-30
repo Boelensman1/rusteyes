@@ -754,6 +754,8 @@ mod tests {
                 duration: Duration::from_mins(5),
                 messages: vec![String::from("Long break")],
                 autolock: true,
+                pre_break_notice: None,
+                warning_color: None,
             },
         );
         types.insert(
@@ -763,6 +765,8 @@ mod tests {
                 duration: Duration::from_secs(20),
                 messages: vec![String::from("Short break")],
                 autolock: false,
+                pre_break_notice: None,
+                warning_color: None,
             },
         );
 

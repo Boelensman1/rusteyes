@@ -430,6 +430,11 @@
 - Completed `fixed-pre-break-countdown`: once the pre-break warning is shown,
   the scheduler advances on wall-clock time and ignores activity and idle
   resets, so the break always starts when the countdown reaches zero.
+- Completed `break-type-warning-style`: each break type can set
+  `warning_color` (`"#rrggbb"`) and its own `pre_break_notice` leads. The
+  defaults are amber for short breaks and violet for long breaks; break types
+  without a colour get one from a palette by interval rank. macOS helper
+  protocol v12 adds `colorRgb`.
 - Completed `macos-helper-restart`: a failed macOS helper is killed (releasing
   its input tap) and restarted, up to 3 times in 10 minutes, instead of
   shutting RustEyes down. A break still running is shown again with its
@@ -678,6 +683,10 @@
   screen-share exclusion, clearing on break start).
 - `make check` (335 tests) passes after making the pre-break countdown run on
   wall-clock time; manual verification on macOS and X11 is pending.
+- `make check` (345 tests) passes after adding per-break-type warning colours
+  and pre-break lead times (`break-type-warning-style`).
+- Manual verification of per-break-type warning colours is pending on macOS
+  and X11.
 
 ## Notes
 

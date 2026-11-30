@@ -322,6 +322,8 @@ fn compatibility_fingerprint_changes_for_synced_behavior() -> Result<(), Box<dyn
             duration: Duration::from_secs(21),
             messages: vec![String::from("Rest your eyes")],
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
     assert_ne!(
@@ -338,6 +340,8 @@ fn compatibility_fingerprint_changes_for_synced_behavior() -> Result<(), Box<dyn
             duration: Duration::from_secs(20),
             messages: vec![String::from("Look away")],
             autolock: false,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
     assert_ne!(
@@ -354,6 +358,8 @@ fn compatibility_fingerprint_changes_for_synced_behavior() -> Result<(), Box<dyn
             duration: Duration::from_secs(20),
             messages: vec![String::from("Rest your eyes")],
             autolock: true,
+            pre_break_notice: None,
+            warning_color: None,
         },
     );
     assert_ne!(
@@ -712,6 +718,8 @@ fn compatibility_config() -> Config {
                     duration: Duration::from_secs(20),
                     messages: vec![String::from("Rest your eyes")],
                     autolock: false,
+                    pre_break_notice: None,
+                    warning_color: None,
                 },
             )]
             .into_iter()

@@ -1,3 +1,4 @@
+use crate::config::WarningColor;
 use crate::scheduler::ScheduledBreak;
 use std::fmt;
 use std::thread::{self, JoinHandle};
@@ -232,10 +233,12 @@ pub(crate) enum BackendCommand {
     /// in `starts_after`: a pulsing screen-edge glow plus a large click-through
     /// countdown card in the center of every display. It replaces the native
     /// desktop notification, which macOS mutes during calls. Backends pulse
-    /// faster near the deadline.
+    /// faster near the deadline. `color` is the break type's warning colour,
+    /// used for the glow and the card's accents.
     ShowPreBreakWarning {
         break_name: String,
         starts_after: Duration,
+        color: WarningColor,
     },
     ClearPreBreakWarning,
 }

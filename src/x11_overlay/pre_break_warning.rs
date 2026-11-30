@@ -6,6 +6,7 @@
 
 use super::pre_break_card::PreBreakCard;
 use super::{MonitorGeometry, X11OverlayError, X11Screen, generate_id, query_monitors, x11};
+use crate::config::WarningColor;
 use std::time::{Duration, Instant};
 use x11rb::COPY_FROM_PARENT;
 use x11rb::connection::Connection;
@@ -18,9 +19,9 @@ use x11rb::rust_connection::RustConnection;
 
 const STRIP_THICKNESS: u16 = 12;
 // Pixel values assume a TrueColor root visual (0xRRGGBB), which every
-// mainstream X server and Xwayland provide.
-const BRIGHT_PIXEL: u32 = 0x00FF_8C00;
-const DIM_PIXEL: u32 = 0x0055_2E00;
+// mainstream X server and Xwayland provide. The dim pulse phase is the break
+// type's warning colour at about a third of its brightness.
+const DIM_SCALE: u32 = 85;
 const SLOW_PULSE_INTERVAL: Duration = Duration::from_millis(500);
 const FAST_PULSE_INTERVAL: Duration = Duration::from_millis(250);
 /// Remaining time at which the warning switches to its fast pulse. Matches the
@@ -36,6 +37,8 @@ const WARNING_BELL_PERCENT: i8 = 0;
 pub(crate) struct X11PreBreakWarning {
     windows: Vec<Window>,
     card: Option<PreBreakCard>,
+    break_name: String,
+    color: WarningColor,
     deadline: Instant,
     next_pulse_at: Instant,
     bright: bool,
@@ -46,12 +49,15 @@ impl X11PreBreakWarning {
         connection: &RustConnection,
         screen: X11Screen,
         break_name: &str,
+        color: WarningColor,
         starts_after: Duration,
         now: Instant,
     ) -> Result<Self, X11OverlayError> {
         let mut warning = Self {
             windows: Vec::new(),
             card: None,
+            break_name: break_name.to_owned(),
+            color,
             deadline: now + starts_after,
             next_pulse_at: now,
             bright: false,
@@ -66,7 +72,7 @@ impl X11PreBreakWarning {
             }
             let card = warning
                 .card
-                .insert(PreBreakCard::new(connection, screen, break_name)?);
+                .insert(PreBreakCard::new(connection, screen, break_name, color)?);
             for monitor in &monitors {
                 card.add_window(connection, screen, monitor)?;
             }
@@ -85,6 +91,12 @@ impl X11PreBreakWarning {
                 Err(error)
             }
         }
+    }
+
+    /// Whether this warning already shows the given break, so a repeated
+    /// show can `refresh` it instead of rebuilding the windows.
+    pub(crate) fn shows(&self, break_name: &str, color: WarningColor) -> bool {
+        self.break_name == break_name && self.color == color
     }
 
     /// Moves the deadline for a repeated warning (the final 5-second notice).
@@ -115,7 +127,11 @@ impl X11PreBreakWarning {
 
     fn pulse(&mut self, connection: &RustConnection, now: Instant) -> Result<(), X11OverlayError> {
         self.bright = !self.bright;
-        let pixel = if self.bright { BRIGHT_PIXEL } else { DIM_PIXEL };
+        let pixel = if self.bright {
+            self.color.rgb()
+        } else {
+            self.color.scaled(DIM_SCALE).rgb()
+        };
 
         for &window in &self.windows {
             x11(
@@ -169,7 +185,7 @@ impl X11PreBreakWarning {
                 WindowClass::INPUT_OUTPUT,
                 COPY_FROM_PARENT,
                 &CreateWindowAux::new()
-                    .background_pixel(DIM_PIXEL)
+                    .background_pixel(self.color.scaled(DIM_SCALE).rgb())
                     .override_redirect(1_u32),
             ),
         )?;

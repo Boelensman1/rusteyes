@@ -1,4 +1,4 @@
-use crate::config::{BreakTypeConfig, Breaks, ConfigError};
+use crate::config::{BreakTypeConfig, Breaks, ConfigError, WarningColor};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -29,8 +29,11 @@ impl BreakSchedule {
         self.reset_count_after_idle
     }
 
-    fn pre_break_notice(&self) -> &[Duration] {
-        &self.pre_break_notice
+    /// The break type's own lead times, or the global ones when it has none.
+    fn pre_break_notice(&self, name: &str) -> &[Duration] {
+        self.rule(name)
+            .and_then(|rule| rule.pre_break_notice.as_deref())
+            .unwrap_or(&self.pre_break_notice)
     }
 
     fn rule(&self, name: &str) -> Option<&BreakRule> {
@@ -65,6 +68,17 @@ impl TryFrom<Breaks> for BreakSchedule {
             .collect::<Vec<_>>();
 
         rules.sort_by_key(|rule| std::cmp::Reverse(rule.interval));
+        // Break types without a colour take one from the palette by interval
+        // rank, shortest interval first, so the default short and long breaks
+        // stay distinct even when their colours are omitted.
+        let rule_count = rules.len();
+        for (rank_from_longest, rule) in rules.iter_mut().enumerate() {
+            if rule.warning_color.is_none() {
+                let rank = rule_count - 1 - rank_from_longest;
+                rule.warning_color =
+                    Some(WarningColor::PALETTE[rank % WarningColor::PALETTE.len()]);
+            }
+        }
 
         Ok(Self {
             after_active,
@@ -83,16 +97,27 @@ struct BreakRule {
     duration: Duration,
     messages: Vec<String>,
     autolock: bool,
+    /// Lead times sorted longest first, or `None` to use the global ones.
+    pre_break_notice: Option<Vec<Duration>>,
+    /// Resolved from the palette in `BreakSchedule::try_from` when unset.
+    warning_color: Option<WarningColor>,
 }
 
 impl BreakRule {
     fn from_config(name: String, break_type: BreakTypeConfig) -> Self {
+        let pre_break_notice = break_type.pre_break_notice.map(|mut leads| {
+            leads.sort_unstable_by(|left, right| right.cmp(left));
+            leads
+        });
+
         Self {
             name,
             interval: break_type.interval,
             duration: break_type.duration,
             messages: break_type.messages,
             autolock: break_type.autolock,
+            pre_break_notice,
+            warning_color: break_type.warning_color,
         }
     }
 
@@ -157,9 +182,18 @@ impl BreakScheduler {
         self.schedule.after_active()
     }
 
-    /// Pre-break notice lead times, sorted longest first.
-    pub(crate) fn pre_break_notice(&self) -> &[Duration] {
-        self.schedule.pre_break_notice()
+    /// Pre-break notice lead times for the named break type, sorted longest
+    /// first.
+    pub(crate) fn pre_break_notice(&self, name: &str) -> &[Duration] {
+        self.schedule.pre_break_notice(name)
+    }
+
+    /// Pre-break warning colour of the named break type.
+    pub(crate) fn warning_color(&self, name: &str) -> WarningColor {
+        self.schedule
+            .rule(name)
+            .and_then(|rule| rule.warning_color)
+            .unwrap_or(WarningColor::PALETTE[0])
     }
 
     pub(crate) fn position(&self) -> SchedulerPosition {

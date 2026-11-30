@@ -5,8 +5,8 @@ import Darwin
 import Foundation
 import QuartzCore
 
-private let protocolVersion = 11
-// Pre-break warning: a pulsing amber glow around every display's edges plus a
+private let protocolVersion = 12
+// Pre-break warning: a pulsing glow, in the break type's warning colour, around every display's edges plus a
 // large countdown card in the center of each display. It replaces the native
 // notification, which macOS mutes during calls. RustEyes re-sends
 // `showPreBreakWarning` at its final 5-second notice, which switches the glow to
@@ -226,13 +226,13 @@ private final class BreakOverlayController {
         resetHeartbeatWatchdog()
     }
 
-    func showPreBreakWarning(breakName: String, startsAfterMs: UInt64) {
+    func showPreBreakWarning(breakName: String, startsAfterMs: UInt64, color: NSColor) {
         // The warning only leads up to a break; never draw it over one.
         guard state == nil else {
             return
         }
         prepareApplication()
-        preBreakWarning.show(breakName: breakName, startsAfterMs: startsAfterMs)
+        preBreakWarning.show(breakName: breakName, startsAfterMs: startsAfterMs, color: color)
     }
 
     func clearPreBreakWarning() {
@@ -463,8 +463,19 @@ private final class PreBreakWarningController {
     private var expiryTimer: DispatchSourceTimer?
     private var countdownTimer: Timer?
     private var deadline = Date()
+    private var color: NSColor?
 
-    func show(breakName: String, startsAfterMs: UInt64) {
+    func show(breakName: String, startsAfterMs: UInt64, color: NSColor) {
+        if self.color != color {
+            self.color = color
+            for window in windows {
+                (window.contentView as? PreBreakWarningView)?.setColor(color)
+            }
+            for card in cards {
+                card.setColor(color)
+            }
+        }
+
         let period = startsAfterMs > preBreakWarningFastPulseLeadMs
             ? preBreakWarningSlowPulseSeconds
             : preBreakWarningFastPulseSeconds
@@ -472,11 +483,12 @@ private final class PreBreakWarningController {
 
         if windows.isEmpty {
             for screen in NSScreen.screens {
-                let window = warningWindow(for: screen)
+                let window = warningWindow(for: screen, color: color)
                 windows.append(window)
                 window.orderFrontRegardless()
 
                 let card = PreBreakCardView(frame: NSRect(origin: .zero, size: preBreakCardSize))
+                card.setColor(color)
                 let cardWindow = cardWindow(for: screen, card: card)
                 cards.append(card)
                 windows.append(cardWindow)
@@ -512,6 +524,7 @@ private final class PreBreakWarningController {
         windows.removeAll()
         cards.removeAll()
         pulseSeconds = nil
+        color = nil
     }
 
     private func remainingMs() -> UInt64 {
@@ -579,7 +592,7 @@ private final class PreBreakWarningController {
         expiryTimer = timer
     }
 
-    private func warningWindow(for screen: NSScreen) -> NSWindow {
+    private func warningWindow(for screen: NSScreen, color: NSColor) -> NSWindow {
         let frame = screen.frame
         // Same zero-origin + setFrame dance as the break overlay; see
         // `BreakOverlayController.overlayWindow(for:state:)`.
@@ -598,7 +611,9 @@ private final class PreBreakWarningController {
             .ignoresCycle,
             .stationary,
         ]
-        window.contentView = PreBreakWarningView(frame: NSRect(origin: .zero, size: frame.size))
+        let view = PreBreakWarningView(frame: NSRect(origin: .zero, size: frame.size))
+        view.setColor(color)
+        window.contentView = view
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.isOpaque = false
@@ -617,14 +632,11 @@ private final class PreBreakWarningView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
-        let color = NSColor.systemOrange.cgColor
         glowLayer.frame = bounds
         glowLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        glowLayer.borderColor = color
         glowLayer.borderWidth = preBreakWarningBorderWidth
         // The shadow follows the border's alpha, so it spreads a soft glow
         // inward from the screen edge.
-        glowLayer.shadowColor = color
         glowLayer.shadowOffset = .zero
         glowLayer.shadowOpacity = 1
         glowLayer.shadowRadius = preBreakWarningGlowRadius
@@ -639,6 +651,11 @@ private final class PreBreakWarningView: NSView {
 
     override var isOpaque: Bool {
         false
+    }
+
+    func setColor(_ color: NSColor) {
+        glowLayer.borderColor = color.cgColor
+        glowLayer.shadowColor = color.cgColor
     }
 
     func pulse(periodSeconds: CFTimeInterval) {
@@ -666,13 +683,11 @@ private final class PreBreakCardView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
         layer?.cornerRadius = preBreakCardCornerRadius
-        layer?.borderColor = NSColor.systemOrange.cgColor
         layer?.borderWidth = 3
 
         titleLabel.font = NSFont.systemFont(ofSize: 30, weight: .semibold)
         titleLabel.textColor = .white
         countdownLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 92, weight: .bold)
-        countdownLabel.textColor = .systemOrange
         hintLabel.font = NSFont.systemFont(ofSize: 18, weight: .regular)
         hintLabel.textColor = NSColor.white.withAlphaComponent(0.7)
 
@@ -696,6 +711,11 @@ private final class PreBreakCardView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("PreBreakCardView does not support coder initialization")
+    }
+
+    func setColor(_ color: NSColor) {
+        layer?.borderColor = color.cgColor
+        countdownLabel.textColor = color
     }
 
     func update(breakName: String, remainingMs: UInt64) {
@@ -1062,6 +1082,17 @@ private struct FinishBreakCommand: Decodable {
 private struct ShowPreBreakWarningCommand: Decodable {
     let breakName: String
     let startsAfterMs: UInt64
+    /// The break type's warning colour as 0xRRGGBB.
+    let colorRgb: UInt32
+
+    var color: NSColor {
+        NSColor(
+            srgbRed: CGFloat((colorRgb >> 16) & 0xFF) / 255,
+            green: CGFloat((colorRgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(colorRgb & 0xFF) / 255,
+            alpha: 1
+        )
+    }
 }
 
 private struct ReadyMessage: Encodable {
@@ -1415,7 +1446,8 @@ private func runProtocolLoop(overlay: BreakOverlayController) {
                 runOnMain {
                     overlay.showPreBreakWarning(
                         breakName: command.breakName,
-                        startsAfterMs: command.startsAfterMs
+                        startsAfterMs: command.startsAfterMs,
+                        color: command.color
                     )
                 }
                 try writeCommandComplete(.showPreBreakWarning)

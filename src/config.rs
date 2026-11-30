@@ -23,6 +23,12 @@ pub(crate) const DEFAULT_BREAK_RESET_AFTER_IDLE: Duration = Duration::from_mins(
 pub(crate) const DEFAULT_BREAK_COUNT_RESET_AFTER_IDLE: Duration = Duration::from_hours(1);
 pub(crate) const DEFAULT_PRE_BREAK_NOTICE: [Duration; 2] =
     [Duration::from_secs(30), Duration::from_secs(5)];
+/// Pre-break warning colour of the default short break (amber).
+pub(crate) const DEFAULT_SHORT_BREAK_WARNING_COLOR: WarningColor =
+    WarningColor::from_rgb(0x00FF_8C00);
+/// Pre-break warning colour of the default long break (violet).
+pub(crate) const DEFAULT_LONG_BREAK_WARNING_COLOR: WarningColor =
+    WarningColor::from_rgb(0x00BF_5AF2);
 pub(crate) const DEFAULT_DISABLE_PRESETS: [Duration; 4] = [
     Duration::from_mins(30),
     Duration::from_hours(1),
@@ -307,7 +313,12 @@ impl Breaks {
             return Err(ConfigError::ZeroBreakResetCountAfterIdleDuration);
         }
 
-        validate_pre_break_notice(&self.pre_break_notice)?;
+        validate_pre_break_notice(&self.pre_break_notice).map_err(|issue| match issue {
+            PreBreakNoticeIssue::Zero { index } => ConfigError::ZeroPreBreakNotice { index },
+            PreBreakNoticeIssue::Duplicate { duration } => {
+                ConfigError::DuplicatePreBreakNotice { duration }
+            }
+        })?;
 
         if self.types.is_empty() {
             return Err(ConfigError::EmptyBreakTypes);
@@ -346,6 +357,8 @@ impl Default for Breaks {
                 duration: DEFAULT_SHORT_BREAK_DURATION,
                 messages: vec![String::from("Rest your eyes")],
                 autolock: false,
+                pre_break_notice: None,
+                warning_color: Some(DEFAULT_SHORT_BREAK_WARNING_COLOR),
             },
         );
         types.insert(
@@ -355,6 +368,8 @@ impl Default for Breaks {
                 duration: DEFAULT_LONG_BREAK_DURATION,
                 messages: vec![String::from("Take a longer break")],
                 autolock: true,
+                pre_break_notice: None,
+                warning_color: Some(DEFAULT_LONG_BREAK_WARNING_COLOR),
             },
         );
 
@@ -374,6 +389,13 @@ pub(crate) struct BreakTypeConfig {
     pub(crate) duration: Duration,
     pub(crate) messages: Vec<String>,
     pub(crate) autolock: bool,
+    /// Lead times for this break type's pre-break warning. `None` uses
+    /// `Breaks::pre_break_notice`; an empty list disables the warning for this
+    /// break type.
+    pub(crate) pre_break_notice: Option<Vec<Duration>>,
+    /// Colour of this break type's pre-break warning. `None` picks one from
+    /// the default palette by the break type's interval rank.
+    pub(crate) warning_color: Option<WarningColor>,
 }
 
 impl BreakTypeConfig {
@@ -405,7 +427,92 @@ impl BreakTypeConfig {
             }
         }
 
+        if let Some(pre_break_notice) = &self.pre_break_notice {
+            validate_pre_break_notice(pre_break_notice).map_err(|issue| match issue {
+                PreBreakNoticeIssue::Zero { index } => ConfigError::ZeroBreakTypePreBreakNotice {
+                    name: name.to_owned(),
+                    index,
+                },
+                PreBreakNoticeIssue::Duplicate { duration } => {
+                    ConfigError::DuplicateBreakTypePreBreakNotice {
+                        name: name.to_owned(),
+                        duration,
+                    }
+                }
+            })?;
+        }
+
         Ok(())
+    }
+}
+
+/// A pre-break warning colour as `0xRRGGBB`, written `"#rrggbb"` in YAML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WarningColor(u32);
+
+impl WarningColor {
+    /// Fallback palette for break types without a configured colour, picked
+    /// by interval rank (shortest interval first) and cycled.
+    pub(crate) const PALETTE: [Self; 4] = [
+        DEFAULT_SHORT_BREAK_WARNING_COLOR,
+        DEFAULT_LONG_BREAK_WARNING_COLOR,
+        Self::from_rgb(0x0030_D5C8),
+        Self::from_rgb(0x00FF_375F),
+    ];
+
+    pub(crate) const fn from_rgb(rgb: u32) -> Self {
+        Self(rgb & 0x00FF_FFFF)
+    }
+
+    pub(crate) const fn rgb(self) -> u32 {
+        self.0
+    }
+
+    /// The colour with each channel scaled by `numerator / 256`.
+    pub(crate) const fn scaled(self, numerator: u32) -> Self {
+        let red = (((self.0 >> 16) & 0xFF) * numerator / 256) << 16;
+        let green = (((self.0 >> 8) & 0xFF) * numerator / 256) << 8;
+        let blue = (self.0 & 0xFF) * numerator / 256;
+        Self(red | green | blue)
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let hex = value.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+
+        u32::from_str_radix(hex, 16).ok().map(Self)
+    }
+}
+
+impl fmt::Display for WarningColor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "#{:06x}", self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for WarningColor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+
+        Self::parse(&value).ok_or_else(|| {
+            de::Error::custom(format!(
+                "invalid warning color {value:?}, expected \"#rrggbb\""
+            ))
+        })
+    }
+}
+
+impl Serialize for WarningColor {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
     }
 }
 
@@ -493,6 +600,14 @@ pub(crate) enum ConfigError {
     DuplicatePreBreakNotice {
         duration: Duration,
     },
+    ZeroBreakTypePreBreakNotice {
+        name: String,
+        index: usize,
+    },
+    DuplicateBreakTypePreBreakNotice {
+        name: String,
+        duration: Duration,
+    },
     EmptyBreakTypes,
     InvalidBreakTypeName {
         name: String,
@@ -553,6 +668,18 @@ impl fmt::Display for ConfigError {
             }
             Self::DuplicatePreBreakNotice { duration } => {
                 write!(formatter, "pre-break notice {duration:?} is duplicated")
+            }
+            Self::ZeroBreakTypePreBreakNotice { name, index } => {
+                write!(
+                    formatter,
+                    "break type {name} pre-break notice {index} must be greater than zero"
+                )
+            }
+            Self::DuplicateBreakTypePreBreakNotice { name, duration } => {
+                write!(
+                    formatter,
+                    "break type {name} pre-break notice {duration:?} is duplicated"
+                )
             }
             Self::EmptyBreakTypes => formatter.write_str("at least one break type must be defined"),
             Self::InvalidBreakTypeName { name } => {
@@ -723,6 +850,8 @@ struct YamlBreakTypeConfig {
     messages: Vec<String>,
     #[serde(default)]
     autolock: bool,
+    pre_break_notice: Option<Vec<ConfigDuration>>,
+    warning_color: Option<WarningColor>,
 }
 
 impl YamlBreakTypeConfig {
@@ -732,6 +861,13 @@ impl YamlBreakTypeConfig {
             duration: self.duration.into_duration(),
             messages: self.messages,
             autolock: self.autolock,
+            pre_break_notice: self.pre_break_notice.map(|leads| {
+                leads
+                    .into_iter()
+                    .map(ConfigDuration::into_duration)
+                    .collect()
+            }),
+            warning_color: self.warning_color,
         }
     }
 }
@@ -859,14 +995,19 @@ fn validate_break_type_name(name: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn validate_pre_break_notice(pre_break_notice: &[Duration]) -> Result<(), ConfigError> {
+enum PreBreakNoticeIssue {
+    Zero { index: usize },
+    Duplicate { duration: Duration },
+}
+
+fn validate_pre_break_notice(pre_break_notice: &[Duration]) -> Result<(), PreBreakNoticeIssue> {
     for (index, lead) in pre_break_notice.iter().enumerate() {
         if lead.is_zero() {
-            return Err(ConfigError::ZeroPreBreakNotice { index });
+            return Err(PreBreakNoticeIssue::Zero { index });
         }
 
         if pre_break_notice[..index].contains(lead) {
-            return Err(ConfigError::DuplicatePreBreakNotice { duration: *lead });
+            return Err(PreBreakNoticeIssue::Duplicate { duration: *lead });
         }
     }
 
@@ -1073,6 +1214,10 @@ struct SerializableBreakType<'a> {
     duration: SerializableDuration,
     messages: &'a [String],
     autolock: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pre_break_notice: Option<Vec<SerializableDuration>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning_color: Option<WarningColor>,
 }
 
 impl<'a> SerializableBreakType<'a> {
@@ -1082,6 +1227,11 @@ impl<'a> SerializableBreakType<'a> {
             duration: SerializableDuration(break_type.duration),
             messages: &break_type.messages,
             autolock: break_type.autolock,
+            pre_break_notice: break_type
+                .pre_break_notice
+                .as_ref()
+                .map(|leads| leads.iter().copied().map(SerializableDuration).collect()),
+            warning_color: break_type.warning_color,
         }
     }
 }
