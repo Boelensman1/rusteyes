@@ -7,7 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-const PROTOCOL_VERSION: u8 = 7;
+const PROTOCOL_VERSION: u8 = 8;
 const PEER_ID_BYTES: usize = 16;
 const MAC_BYTES: usize = 32;
 const COMPATIBILITY_FINGERPRINT_DOMAIN: &[u8] = b"rusteyes-sync-config-compatibility-v1";
@@ -263,6 +263,12 @@ pub(crate) enum SyncEvent {
     },
     SchedulerReset,
     LockAfterCurrentBreak,
+    /// Whether the sender is in a call. Breaks pause on every peer while any
+    /// connected peer reports a call.
+    CallState {
+        #[serde(rename = "inCall")]
+        in_call: bool,
+    },
 }
 
 impl SyncEvent {
@@ -294,9 +300,10 @@ impl SyncEvent {
                 active_break: None,
                 ..
             } => validate_last_satisfied_slots(*slot, last_satisfied_slots),
-            Self::ActiveTimeElapsed { .. } | Self::SchedulerReset | Self::LockAfterCurrentBreak => {
-                Ok(())
-            }
+            Self::ActiveTimeElapsed { .. }
+            | Self::SchedulerReset
+            | Self::LockAfterCurrentBreak
+            | Self::CallState { .. } => Ok(()),
         }
     }
 }

@@ -170,7 +170,11 @@ struct DaemonRuntime<'a> {
     sync_event_receiver: Option<flume::Receiver<SyncTransportEvent>>,
     sync_broadcaster: &'a dyn SyncEventBroadcaster,
     ui: RuntimeUi,
-    /// A camera is in use, which means a call: scheduled breaks pause.
+    /// A camera is in use here, which means a call.
+    local_in_call: bool,
+    /// Connected peers that report a call.
+    peers_in_call: BTreeSet<PeerId>,
+    /// This machine or a connected peer is in a call: scheduled breaks pause.
     in_call: bool,
     combined_activity: CombinedActivity,
     active_time_idle_reset: IdleReset,
@@ -205,6 +209,8 @@ impl<'a> DaemonRuntime<'a> {
             sync_event_receiver: sync_runtime.event_receiver,
             sync_broadcaster: sync_runtime.broadcaster,
             ui,
+            local_in_call: false,
+            peers_in_call: BTreeSet::new(),
             in_call: false,
             combined_activity: CombinedActivity::default(),
             active_time_idle_reset,
@@ -304,7 +310,7 @@ impl<'a> DaemonRuntime<'a> {
                 self.start_manual_break(&name, SyncPropagation::Broadcast)
             }
             RuntimeEvent::CameraInUse(in_use) => {
-                self.set_in_call(in_use);
+                self.set_local_in_call(in_use);
                 true
             }
             RuntimeEvent::Shutdown => {
@@ -318,6 +324,9 @@ impl<'a> DaemonRuntime<'a> {
         match event {
             SyncTransportEvent::PeerAuthenticated(peer_id) => {
                 self.send_scheduler_state_to_peer(peer_id);
+                if self.local_in_call {
+                    self.send_sync_event(peer_id, &SyncEvent::CallState { in_call: true });
+                }
                 true
             }
             SyncTransportEvent::Domain { peer_id, event } => self.handle_sync_event(peer_id, event),
@@ -327,6 +336,8 @@ impl<'a> DaemonRuntime<'a> {
             }
             SyncTransportEvent::PeerDisconnected(peer_id) => {
                 trace!(peer_id = %peer_id, "sync peer disconnected");
+                // A peer that drops out mid-call must not keep breaks paused.
+                self.set_peer_in_call(peer_id, false);
                 true
             }
         }
@@ -393,6 +404,11 @@ impl<'a> DaemonRuntime<'a> {
                     "received synced lock-after-current-break request"
                 );
                 self.request_lock_after_current_break(SyncPropagation::Suppress)
+            }
+            SyncEvent::CallState { in_call } => {
+                trace!(peer_id = %peer_id, in_call, "applying synced call state");
+                self.set_peer_in_call(peer_id, in_call);
+                true
             }
         }
     }
@@ -519,10 +535,37 @@ impl<'a> DaemonRuntime<'a> {
         }
     }
 
-    /// Pauses scheduled breaks while a call is going on. Partial active time
-    /// is kept, so the countdown picks up where it left off after the call. A
-    /// break already on screen is left to finish.
-    fn set_in_call(&mut self, in_call: bool) {
+    /// Records whether a camera is in use here and tells peers, so breaks
+    /// pause on every synced machine during the call.
+    fn set_local_in_call(&mut self, in_call: bool) {
+        if self.local_in_call == in_call {
+            return;
+        }
+
+        self.local_in_call = in_call;
+        info!(in_call, "local call state changed");
+        self.broadcast_sync_event(&SyncEvent::CallState { in_call });
+        self.update_call_pause();
+    }
+
+    fn set_peer_in_call(&mut self, peer_id: PeerId, in_call: bool) {
+        let changed = if in_call {
+            self.peers_in_call.insert(peer_id)
+        } else {
+            self.peers_in_call.remove(&peer_id)
+        };
+
+        if changed {
+            info!(peer_id = %peer_id, in_call, "peer call state changed");
+            self.update_call_pause();
+        }
+    }
+
+    /// Pauses scheduled breaks while this machine or a peer is in a call.
+    /// Partial active time is kept, so the countdown picks up where it left
+    /// off after the call. A break already on screen is left to finish.
+    fn update_call_pause(&mut self) {
+        let in_call = self.local_in_call || !self.peers_in_call.is_empty();
         if self.in_call == in_call {
             return;
         }
@@ -530,11 +573,11 @@ impl<'a> DaemonRuntime<'a> {
         self.in_call = in_call;
         self.scheduler.set_paused(in_call);
         if in_call {
-            info!("camera in use; pausing breaks during the call");
+            info!("pausing breaks during the call");
             self.clear_pre_break_notice();
             self.update_status_display();
         } else {
-            info!("camera off; resuming breaks");
+            info!("call ended; resuming breaks");
             self.update_status_display();
             self.notify_upcoming_break();
         }

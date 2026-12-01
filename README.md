@@ -30,7 +30,8 @@ disabled.
 
 While a camera is in use, RustEyes treats it as a call and pauses scheduled
 breaks; the countdown resumes where it left off when the camera turns off.
-Manual breaks still work during a call.
+Manual breaks still work during a call. With sync enabled, a call on any
+connected machine pauses breaks on all of them.
 
 For a short manual X11 break cycle:
 

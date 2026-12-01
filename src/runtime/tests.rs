@@ -2772,7 +2772,134 @@ fn activity_during_call_is_not_broadcast_to_sync_peers() -> Result<(), Box<dyn s
     )?;
 
     assert!(received_commands(&commands).is_empty());
-    assert!(sync_broadcaster.events().is_empty());
+    assert_eq!(
+        sync_broadcaster.events(),
+        vec![SyncEvent::CallState { in_call: true }]
+    );
+    Ok(())
+}
+
+#[test]
+fn local_call_state_changes_are_broadcast() -> Result<(), Box<dyn std::error::Error>> {
+    let sync_broadcaster = RecordingSyncBroadcaster::default();
+    let (backend, _commands) = test_backend();
+
+    run_config_with_inputs_and_sync_broadcaster(
+        test_config(),
+        backend,
+        &sync_broadcaster,
+        [
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            backend_input(RuntimeEvent::CameraInUse(false)),
+        ],
+    )?;
+
+    assert_eq!(
+        sync_broadcaster.events(),
+        vec![
+            SyncEvent::CallState { in_call: true },
+            SyncEvent::CallState { in_call: false },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn peer_authentication_sends_call_state_during_local_call() -> Result<(), Box<dyn std::error::Error>>
+{
+    let sync_broadcaster = RecordingSyncBroadcaster::default();
+    let (backend, _commands) = test_backend();
+
+    run_config_with_inputs_and_sync_broadcaster(
+        test_config(),
+        backend,
+        &sync_broadcaster,
+        [
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            sync_input(SyncTransportEvent::PeerAuthenticated(peer_id()?)),
+        ],
+    )?;
+
+    let directed = sync_broadcaster.directed_events();
+    assert_eq!(directed.len(), 2);
+    assert!(matches!(directed[0].1, SyncEvent::SchedulerState { .. }));
+    assert_eq!(
+        directed[1],
+        (peer_id()?, SyncEvent::CallState { in_call: true })
+    );
+    Ok(())
+}
+
+#[test]
+fn peer_call_pauses_breaks_and_shows_in_call_status() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+    let (ui, ui_commands) = recording_ui();
+
+    run_config_with_inputs_and_ui(
+        test_config(),
+        backend,
+        ui,
+        [
+            sync_input(remote_sync_event(SyncEvent::CallState { in_call: true })?),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100))),
+            sync_input(remote_sync_event(SyncEvent::CallState { in_call: false })?),
+        ],
+    )?;
+
+    assert!(received_commands(&commands).is_empty());
+    assert_eq!(
+        received_ui_commands(&ui_commands),
+        vec![
+            UiCommand::UpdateStatus(StatusDisplay::InCall),
+            upcoming_break_status("short", Duration::from_secs(10)),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn peer_disconnect_ends_its_call_pause() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            sync_input(remote_sync_event(SyncEvent::CallState { in_call: true })?),
+            sync_input(SyncTransportEvent::PeerDisconnected(peer_id()?)),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands(&commands),
+        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
+    );
+    Ok(())
+}
+
+#[test]
+fn breaks_stay_paused_until_local_and_peer_calls_end() -> Result<(), Box<dyn std::error::Error>> {
+    let (backend, commands) = test_backend();
+
+    run_config_with_inputs(
+        test_config(),
+        backend,
+        [
+            backend_input(RuntimeEvent::CameraInUse(true)),
+            sync_input(remote_sync_event(SyncEvent::CallState { in_call: true })?),
+            backend_input(RuntimeEvent::CameraInUse(false)),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(100))),
+            sync_input(remote_sync_event(SyncEvent::CallState { in_call: false })?),
+            backend_input(RuntimeEvent::ActiveTimeElapsed(Duration::from_secs(10))),
+        ],
+    )?;
+
+    assert_eq!(
+        received_commands(&commands),
+        vec![BackendCommand::StartBreak(scheduled_break("short", 1, 20))]
+    );
     Ok(())
 }
 

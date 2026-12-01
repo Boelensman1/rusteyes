@@ -28,7 +28,21 @@
   - inbound synced break starts (and active breaks in scheduler state) are
     not shown, but their scheduler position is merged so this machine does
     not repeat that break after the call.
-  - The in-call state is local and not synced.
+- The call pause is synced (`SyncEvent::CallState { inCall }`, sync
+  protocol 7 → 8, so mixed versions do not pair):
+  - the runtime keeps the local camera state and the set of peers that report
+    a call; breaks pause while either is set, and resume only when all calls
+    end;
+  - local camera changes are broadcast; a newly authenticated peer gets
+    `callState { inCall: true }` after the scheduler snapshot if this machine
+    is in a call;
+  - a peer that disconnects is dropped from the in-call set, so a peer that
+    crashes or leaves mid-call cannot keep breaks paused;
+  - a paused peer behaves exactly like the machine in the call (status line,
+    pre-break notice cleared, synced breaks not shown, activity not
+    broadcast). The peers are assumed to be the same person's machines.
+  - Call state is only sent by the machine with the camera; it is not relayed
+    (the transport is a full mesh, like every other sync event).
 - Linux (`src/linux_camera.rs`): a camera is in use when any process holds
   `/dev/videoN` open, found by scanning `/proc/<pid>/fd` symlinks. Only
   processes this user may inspect are visible, which covers desktop call
@@ -58,5 +72,5 @@
 
 ## Commands
 
-- `make check` passes (334 tests). The macOS Rust and Swift code was not
+- `make check` passes (340 tests after syncing the call pause). The macOS Rust and Swift code was not
   compiled here.

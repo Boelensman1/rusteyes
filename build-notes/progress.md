@@ -454,7 +454,8 @@
   call, breaks paused", the pre-break notice clears, local activity is not
   broadcast, and synced break starts are not shown (their slot is still
   adopted). A break already on screen finishes, and manual breaks still
-  start. Manual verification with a real camera is pending on Linux and
+  start. The call pause is synced: a call on any connected peer pauses
+  breaks on all of them (sync protocol 8). Manual verification with a real camera is pending on Linux and
   macOS, and the Swift helper change has not been compiled yet.
 - Cargo is the Rust build system; `make` is the project task runner.
 - Nix provides the reproducible development shell and package build.
@@ -706,6 +707,9 @@
 - `make check` (318 tests) passes after removing disabling.
 - `make check` (334 tests) passes after adding camera call detection. The
   macOS Rust and Swift changes were not compiled (Linux container).
+- `make check` (340 tests) passes after syncing the call pause to peers
+  (sync protocol 8). Manual verification across two synced machines is
+  pending.
 
 ## Notes
 
