@@ -157,22 +157,12 @@ private final class BreakOverlayController {
     private var applicationPrepared = false
     private var state: BreakOverlayState?
     private var lockAfterBreakRequested = false
-    // Watchdog A: fires if the countdown reaches 0:00 but no finish/clear arrives.
-    // Watchdog B: fires if RustEyes stops talking to the helper entirely while an
-    // overlay is up. Both live on the main queue so they fire even when the
-    // protocol thread is blocked on a read, and their handlers run on the main
-    // thread so they can call `clear()` directly. See main.swift watchdog notes.
-    private let zeroWatchdogTimeout = watchdogTimeout(defaultSeconds: 1)
+    // Heartbeat watchdog: fires if RustEyes stops talking to the helper while an
+    // overlay is blocking input. It lives on the main queue so it fires even
+    // when the protocol thread is blocked on a read. It exits the helper rather
+    // than calling `clear()`; see `clear()` for why.
     private let heartbeatWatchdogTimeout = watchdogTimeout(defaultSeconds: 10)
-    // Watchdog C: a wall-clock deadline at the break's expected end plus a
-    // grace period. Unlike A and B it does not depend on RustEyes behaving: a
-    // healthy RustEyes that keeps polling but never finishes (for example while
-    // it waits for a locked session to unlock) cannot hold input past it. Wall
-    // time keeps counting through system sleep.
-    private let breakDeadlineGrace = watchdogTimeout(defaultSeconds: 15)
-    private var zeroWatchdog: DispatchSourceTimer?
     private var heartbeatWatchdog: DispatchSourceTimer?
-    private var breakDeadlineWatchdog: DispatchSourceTimer?
 
     func show(state: BreakOverlayState) throws {
         prepareApplication()
@@ -190,10 +180,9 @@ private final class BreakOverlayController {
             window.orderFrontRegardless()
         }
         NSCursor.arrow.set()
-        // The overlay is now blocking input; start the liveness and deadline
-        // watchdogs so the tap is released even if RustEyes never clears it.
+        // The overlay is now blocking input; start the liveness watchdog so
+        // the tap is released even if RustEyes goes silent.
         resetHeartbeatWatchdog()
-        resetBreakDeadlineWatchdog(remainingMs: state.remainingMs)
     }
 
     func update(remainingMs: UInt64, lockAfterBreak: Bool, message: String?) {
@@ -209,15 +198,8 @@ private final class BreakOverlayController {
         self.state = state
         updateWindows(with: state)
 
-        // An update is a sign of life from RustEyes and carries the current
-        // remaining time, which moves the hard deadline.
+        // An update is a sign of life from RustEyes.
         resetHeartbeatWatchdog()
-        resetBreakDeadlineWatchdog(remainingMs: remainingMs)
-        if remainingMs == 0 {
-            armZeroWatchdog()
-        } else {
-            disarmZeroWatchdog()
-        }
     }
 
     /// Records that a message was received from RustEyes while an overlay is up,
@@ -246,11 +228,17 @@ private final class BreakOverlayController {
         return requested
     }
 
+    /// Releases input and asks AppKit to remove the overlay windows.
+    ///
+    /// The window removal is best effort. While the display is asleep and the
+    /// session is locked (for example a break that ends with the lid closed),
+    /// macOS ignores `orderOut`/`close`: the window stays on screen, frozen on
+    /// its last frame, for as long as this process lives. Only process exit
+    /// removes it reliably, so RustEyes replaces the helper after every break,
+    /// and nothing here may treat a returned `clear()` as "the overlay is gone".
     func clear() {
         preBreakWarning.clear()
-        disarmZeroWatchdog()
         disarmHeartbeatWatchdog()
-        disarmBreakDeadlineWatchdog()
         for window in windows {
             window.orderOut(nil)
             window.close()
@@ -262,79 +250,29 @@ private final class BreakOverlayController {
         lockAfterBreakRequested = false
     }
 
-    private func armZeroWatchdog() {
-        // Arm once on the first 0:00 update. The stuck state streams
-        // `updateBreak {0}` every ~500ms, so re-arming would prevent it ever
-        // firing; let the original deadline stand.
-        guard zeroWatchdog == nil else {
-            return
-        }
-        zeroWatchdog = scheduleWatchdog(
-            after: zeroWatchdogTimeout,
-            reason: "countdown reached 0:00 but no finish arrived"
-        )
-    }
-
-    private func disarmZeroWatchdog() {
-        zeroWatchdog?.cancel()
-        zeroWatchdog = nil
-    }
-
     private func resetHeartbeatWatchdog() {
         guard state != nil else {
             return
         }
         disarmHeartbeatWatchdog()
-        heartbeatWatchdog = scheduleWatchdog(
-            after: heartbeatWatchdogTimeout,
-            reason: "no messages from RustEyes while a break overlay was active"
-        )
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + heartbeatWatchdogTimeout)
+        timer.setEventHandler {
+            // Exiting removes the overlay windows and the event tap whatever
+            // state the display is in. RustEyes notices the closed pipe, starts
+            // a new helper and shows the break again if it is still running.
+            writeStandardErrorLine(
+                "watchdog fired (no messages from RustEyes while a break overlay was active); exiting to release input"
+            )
+            exit(EXIT_FAILURE)
+        }
+        timer.resume()
+        heartbeatWatchdog = timer
     }
 
     private func disarmHeartbeatWatchdog() {
         heartbeatWatchdog?.cancel()
         heartbeatWatchdog = nil
-    }
-
-    private func resetBreakDeadlineWatchdog(remainingMs: UInt64) {
-        guard state != nil else {
-            return
-        }
-        disarmBreakDeadlineWatchdog()
-        let remaining = DispatchTimeInterval.milliseconds(Int(min(remainingMs, UInt64(Int32.max))))
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(wallDeadline: .now() + remaining + breakDeadlineGrace)
-        installWatchdogHandler(
-            on: timer,
-            reason: "break overlay outlived its deadline"
-        )
-        timer.resume()
-        breakDeadlineWatchdog = timer
-    }
-
-    private func disarmBreakDeadlineWatchdog() {
-        breakDeadlineWatchdog?.cancel()
-        breakDeadlineWatchdog = nil
-    }
-
-    private func scheduleWatchdog(
-        after timeout: DispatchTimeInterval,
-        reason: String
-    ) -> DispatchSourceTimer {
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + timeout)
-        installWatchdogHandler(on: timer, reason: reason)
-        timer.resume()
-        return timer
-    }
-
-    private func installWatchdogHandler(on timer: DispatchSourceTimer, reason: String) {
-        timer.setEventHandler { [weak self] in
-            writeStandardErrorLine(
-                "watchdog fired (\(reason)); force-clearing break overlay to release input"
-            )
-            self?.clear()
-        }
     }
 
     private func overlayWindow(for screen: NSScreen, state: BreakOverlayState) -> NSWindow {
@@ -1194,7 +1132,7 @@ private func writeStandardErrorLine(_ line: String) {
 }
 
 /// Resolves a watchdog timeout, allowing `RUSTEYES_HELPER_WATCHDOG_MS` to shorten
-/// both watchdogs for manual testing.
+/// it for manual testing.
 private func watchdogTimeout(defaultSeconds: Double) -> DispatchTimeInterval {
     if let raw = ProcessInfo.processInfo.environment["RUSTEYES_HELPER_WATCHDOG_MS"],
         let milliseconds = Int(raw), milliseconds > 0

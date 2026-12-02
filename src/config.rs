@@ -449,6 +449,8 @@ impl WarningColor {
     }
 
     /// The colour with each channel scaled by `numerator / 256`.
+    // Only the X11 warning dims its colour; the macOS helper pulses opacity.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) const fn scaled(self, numerator: u32) -> Self {
         let red = (((self.0 >> 16) & 0xFF) * numerator / 256) << 16;
         let green = (((self.0 >> 8) & 0xFF) * numerator / 256) << 8;

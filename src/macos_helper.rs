@@ -3,7 +3,7 @@ use crate::backend::{
     BackendActor, BackendActorSpawnError, BackendCommand, BackendCommandReceiver,
     BackendEventSender, BackendWait, RuntimeEvent, wait_for_command_or_timeout,
 };
-use crate::config::{LockConfig, WarningColor};
+use crate::config::LockConfig;
 use crate::lock_command::{LockCommand, LockCommandError, start_lock_command};
 use crate::scheduler::{BreakOrigin, ScheduledBreak};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,11 @@ struct MacOSHelperCore<W> {
     /// The first helper failure since the last restart. The backend restarts
     /// the helper when this is set.
     failure: Option<MacOSHelperError>,
+    /// Set when a break overlay ended. The backend then replaces the helper
+    /// process, because only process exit reliably removes the overlay windows:
+    /// macOS ignores `orderOut`/`close` while the display is asleep and the
+    /// session is locked, and leaves the window on screen.
+    recycle_requested: bool,
 }
 
 impl MacOSHelperBackend {
@@ -107,9 +112,15 @@ impl MacOSHelperBackend {
                 BackendWait::Disconnected => return,
             }
 
-            if let Some(failure) = self.core.take_failure()
-                && let Err(error) = self.restart_helper(&failure)
-            {
+            // A failed helper is killed and replaced, which also removes any
+            // overlay it still shows, so a restart covers a pending recycle.
+            let recycle = self.core.take_recycle_request();
+            let replaced = match self.core.take_failure() {
+                Some(failure) => self.restart_helper(&failure),
+                None if recycle => self.recycle_helper(),
+                None => Ok(()),
+            };
+            if let Err(error) = replaced {
                 warn!(%error, "giving up on macOS helper; shutting down");
                 while let Some(event) = self.core.next_event() {
                     if event_sender.send(event).is_err() {
@@ -119,6 +130,29 @@ impl MacOSHelperBackend {
                 _ = event_sender.send(RuntimeEvent::Shutdown);
                 return;
             }
+        }
+    }
+
+    /// Ends the helper that showed a break overlay and starts a fresh one.
+    /// Exiting the process is what removes the overlay windows; see
+    /// `MacOSHelperCore::recycle_requested`. This is routine, so it does not
+    /// count against the restart budget unless the new helper fails to start.
+    fn recycle_helper(&mut self) -> Result<(), MacOSHelperError> {
+        if let Err(error) = self.shutdown_helper() {
+            warn!(%error, "failed to shut down macOS helper cleanly after a break");
+        }
+        // The old process is gone either way; never shut it down again.
+        self.shutdown_sent = true;
+
+        match start_helper(&self.path) {
+            Ok((child, session)) => {
+                self.child = child;
+                self.core.session = session;
+                self.shutdown_sent = false;
+                info!("replaced macOS helper after the break ended");
+                Ok(())
+            }
+            Err(error) => self.restart_helper(&error),
         }
     }
 
@@ -173,6 +207,7 @@ where
             active_break_spec: None,
             lock,
             failure: None,
+            recycle_requested: false,
         }
     }
 
@@ -187,20 +222,20 @@ where
         self.failure.take()
     }
 
+    fn take_recycle_request(&mut self) -> bool {
+        std::mem::take(&mut self.recycle_requested)
+    }
+
     fn resume_after_restart(&mut self) {
         self.resume_after_restart_at(SystemTime::now());
     }
 
     /// Shows the active break on a freshly started helper. A break that already
-    /// ended (including one waiting for the session to unlock) is not shown
-    /// again; the next sample finishes it as usual.
+    /// ended is not shown again; the next sample finishes it as usual.
     fn resume_after_restart_at(&mut self, now: SystemTime) {
         let Some(active_break) = self.active_break else {
             return;
         };
-        if active_break.has_deferred_finish() {
-            return;
-        }
         let remaining = active_break.remaining_at(now);
         if remaining.is_zero() {
             return;
@@ -275,33 +310,6 @@ where
         sample: HelperActivitySample,
         observed_at: ObservedTime,
     ) -> Result<(), MacOSHelperError> {
-        if self
-            .active_break
-            .as_ref()
-            .is_some_and(ActiveBreak::has_deferred_finish)
-        {
-            let elapsed = self
-                .active_break
-                .as_mut()
-                .map_or(Duration::ZERO, |active_break| {
-                    active_break.observe_elapsed_at(observed_at.monotonic)
-                });
-            if sample.session_locked {
-                self.poller
-                    .queue_event(RuntimeEvent::WallClockElapsed(elapsed));
-                return Ok(());
-            }
-
-            info!("macOS session unlocked; finishing deferred break");
-            // The break is over either way; tell the runtime even if the helper
-            // failed to clear, since a restarted helper has no overlay.
-            let result = self.finish_deferred_active_break();
-            self.poller
-                .queue_event(RuntimeEvent::WallClockElapsed(elapsed));
-            self.poller.queue_event(RuntimeEvent::BreakFinished);
-            return result;
-        }
-
         if let Some(update) = self
             .active_break
             .as_mut()
@@ -317,28 +325,17 @@ where
             );
 
             let result = if update.finished {
-                if sample.session_locked {
-                    info!(
-                        "macOS break ended while the session was locked; deferring finish until unlock"
-                    );
-                    if let Some(active_break) = self.active_break.as_mut() {
-                        active_break.defer_finish(update.lock_after_break);
-                    }
-                    Ok(())
-                } else {
-                    self.finish_active_break(update.lock_after_break)
-                }
+                // A break that ends while the session is locked finishes like
+                // any other; it only skips the lock request, since the session
+                // is locked already.
+                self.finish_active_break(update.lock_after_break && !sample.session_locked)
             } else {
                 self.session
                     .update_break(update.remaining, update.lock_after_break)
             };
             // Queue runtime events even when the helper command failed: a
             // finished break must still reach the runtime after a restart.
-            queue_overlay_runtime_events(
-                &mut self.poller,
-                update,
-                update.finished && !sample.session_locked,
-            );
+            queue_overlay_runtime_events(&mut self.poller, update);
             return result;
         }
 
@@ -374,6 +371,7 @@ where
         if self.active_break.take().is_none() {
             return Ok(());
         }
+        self.recycle_requested = true;
 
         let helper_lock_after = self.lock.helper_lock_after(effective_lock_after);
         self.session.send_command(BackendCommand::FinishBreak {
@@ -387,13 +385,6 @@ where
         Ok(())
     }
 
-    fn finish_deferred_active_break(&mut self) -> Result<(), MacOSHelperError> {
-        if let Some(active_break) = self.active_break.as_mut() {
-            let _ = active_break.take_deferred_finish();
-        }
-        self.finish_active_break_with_effective_lock(false)
-    }
-
     fn start_configured_lock_command(&self) -> Result<(), MacOSHelperError> {
         let MacOSLock::Command(lock_command) = &self.lock else {
             return Ok(());
@@ -405,6 +396,7 @@ where
     fn clear_break(&mut self) {
         // A restarted helper must not show a break the runtime cleared.
         self.active_break = None;
+        self.recycle_requested = true;
         self.send_backend_command(BackendCommand::ClearBreak);
     }
 
@@ -513,12 +505,6 @@ struct ActiveBreak {
     deadline: BreakDeadline,
     last_observed_at: Instant,
     lock_after_break: bool,
-    deferred_finish: Option<DeferredFinish>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DeferredFinish {
-    lock_after_break: bool,
 }
 
 impl ActiveBreak {
@@ -531,7 +517,6 @@ impl ActiveBreak {
             deadline: BreakDeadline::starting_at(started_at.wall, duration),
             last_observed_at: started_at.monotonic,
             lock_after_break,
-            deferred_finish: None,
         }
     }
 
@@ -572,19 +557,6 @@ impl ActiveBreak {
         self.deadline = BreakDeadline::starting_at(started_at.wall, remaining);
         self.last_observed_at = started_at.monotonic;
         self.lock_after_break = lock_after_break;
-        self.deferred_finish = None;
-    }
-
-    fn defer_finish(&mut self, lock_after_break: bool) {
-        self.deferred_finish = Some(DeferredFinish { lock_after_break });
-    }
-
-    fn take_deferred_finish(&mut self) -> Option<DeferredFinish> {
-        self.deferred_finish.take()
-    }
-
-    fn has_deferred_finish(&self) -> bool {
-        self.deferred_finish.is_some()
     }
 
     fn remaining_at(self, observed_at: SystemTime) -> Duration {
@@ -592,10 +564,6 @@ impl ActiveBreak {
     }
 
     fn next_sample_delay_at(self, now: SystemTime) -> Duration {
-        if self.has_deferred_finish() {
-            return OVERLAY_TICK_INTERVAL;
-        }
-
         std::cmp::min(OVERLAY_TICK_INTERVAL, self.remaining_at(now))
     }
 
@@ -613,18 +581,14 @@ struct ActiveBreakUpdate {
     finished: bool,
 }
 
-fn queue_overlay_runtime_events(
-    poller: &mut ActivityPoller,
-    update: ActiveBreakUpdate,
-    queue_break_finished: bool,
-) {
+fn queue_overlay_runtime_events(poller: &mut ActivityPoller, update: ActiveBreakUpdate) {
     poller.queue_event(RuntimeEvent::WallClockElapsed(update.elapsed));
 
     if update.lock_after_break_requested {
         poller.queue_event(RuntimeEvent::LockAfterCurrentBreak);
     }
 
-    if update.finished && queue_break_finished {
+    if update.finished {
         poller.queue_event(RuntimeEvent::BreakFinished);
     }
 }
@@ -1403,6 +1367,7 @@ fn remember_first_error(first_error: &mut Option<MacOSHelperError>, error: MacOS
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::WarningColor;
     use std::io::Cursor;
 
     fn observed_start() -> ObservedTime {
@@ -1899,7 +1864,7 @@ mod tests {
     #[test]
     fn active_break_sample_delay_uses_remaining_time_until_deadline() {
         let started_at = observed_start();
-        let mut active_break = ActiveBreak::new_at(Duration::from_secs(1), true, started_at);
+        let active_break = ActiveBreak::new_at(Duration::from_secs(1), true, started_at);
 
         assert_eq!(
             active_break.next_sample_delay_at(started_at.wall + Duration::from_millis(250)),
@@ -1912,12 +1877,6 @@ mod tests {
         assert_eq!(
             active_break.next_sample_delay_at(started_at.wall + Duration::from_secs(1)),
             Duration::ZERO
-        );
-
-        active_break.defer_finish(true);
-        assert_eq!(
-            active_break.next_sample_delay_at(started_at.wall + Duration::from_secs(2)),
-            OVERLAY_TICK_INTERVAL
         );
     }
 
@@ -2051,46 +2010,10 @@ mod tests {
     }
 
     #[test]
-    fn finished_overlay_sample_while_locked_defers_helper_finish()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let input = Cursor::new(
-            br#"{"type":"activitySample","idleMs":1000,"sessionLocked":true,"lockAfterBreakRequested":false}"#.to_vec(),
-        );
-        let mut output = Vec::new();
-        let mut core = MacOSHelperCore::new(
-            HelperSession::new(input, &mut output),
-            MacOSLock::PlatformDefault,
-        );
-        let started_at = observed_start();
-        core.active_break = Some(ActiveBreak::new_at(OVERLAY_TICK_INTERVAL, true, started_at));
-
-        core.sample_overlay_once_at(observed_after(started_at, OVERLAY_TICK_INTERVAL))?;
-
-        assert_eq!(
-            core.active_break.as_ref().and_then(|active_break| {
-                active_break
-                    .deferred_finish
-                    .map(|deferred| deferred.lock_after_break)
-            }),
-            Some(true)
-        );
-        assert_eq!(
-            core.next_event(),
-            Some(RuntimeEvent::WallClockElapsed(OVERLAY_TICK_INTERVAL))
-        );
-        assert_eq!(core.next_event(), None);
-        drop(core);
-
-        assert_eq!(daemon_messages(&output)?, vec![DaemonMessage::PollActivity]);
-        Ok(())
-    }
-
-    #[test]
-    fn deferred_locked_finish_completes_after_unlock_without_relocking()
+    fn finished_overlay_sample_while_locked_finishes_without_relocking()
     -> Result<(), Box<dyn std::error::Error>> {
         let input = Cursor::new(
             br#"{"type":"activitySample","idleMs":1000,"sessionLocked":true,"lockAfterBreakRequested":false}
-{"type":"activitySample","idleMs":1000,"sessionLocked":false,"lockAfterBreakRequested":false}
 {"type":"commandComplete","command":"finishBreak"}"#
                 .to_vec(),
         );
@@ -2103,15 +2026,9 @@ mod tests {
         core.active_break = Some(ActiveBreak::new_at(OVERLAY_TICK_INTERVAL, true, started_at));
 
         core.sample_overlay_once_at(observed_after(started_at, OVERLAY_TICK_INTERVAL))?;
-        assert!(core.active_break.is_some());
-        assert_eq!(
-            core.next_event(),
-            Some(RuntimeEvent::WallClockElapsed(OVERLAY_TICK_INTERVAL))
-        );
-        assert_eq!(core.next_event(), None);
 
-        core.sample_overlay_once_at(observed_after(started_at, OVERLAY_TICK_INTERVAL * 2))?;
         assert_eq!(core.active_break, None);
+        assert!(core.take_recycle_request());
         assert_eq!(
             core.next_event(),
             Some(RuntimeEvent::WallClockElapsed(OVERLAY_TICK_INTERVAL))
@@ -2120,10 +2037,10 @@ mod tests {
         assert_eq!(core.next_event(), None);
         drop(core);
 
+        // The session is already locked, so the lock-after request is dropped.
         assert_eq!(
             daemon_messages(&output)?,
             vec![
-                DaemonMessage::PollActivity,
                 DaemonMessage::PollActivity,
                 DaemonMessage::FinishBreak { lock_after: false },
             ]
@@ -2179,11 +2096,10 @@ mod tests {
     }
 
     #[test]
-    fn overlay_sample_after_sleep_while_locked_defers_finish_until_unlock()
+    fn overlay_sample_after_sleep_while_locked_finishes_break_immediately()
     -> Result<(), Box<dyn std::error::Error>> {
         let input = Cursor::new(
             br#"{"type":"activitySample","idleMs":1000,"sessionLocked":true,"lockAfterBreakRequested":false}
-{"type":"activitySample","idleMs":1000,"sessionLocked":false,"lockAfterBreakRequested":false}
 {"type":"commandComplete","command":"finishBreak"}"#
                 .to_vec(),
         );
@@ -2199,27 +2115,17 @@ mod tests {
             started_at,
         ));
 
-        // Wake up to the lock screen with the deadline long past: the finish
-        // is deferred until the session unlocks.
+        // Wake up to the lock screen with the deadline long past: the break
+        // finishes on the first sample instead of waiting for an unlock.
         let woke_at =
             observed_after_sleep(started_at, Duration::from_secs(1), Duration::from_mins(10));
         core.sample_overlay_once_at(woke_at)?;
-        assert!(
-            core.active_break
-                .as_ref()
-                .is_some_and(ActiveBreak::has_deferred_finish)
-        );
+
+        assert_eq!(core.active_break, None);
+        assert!(core.take_recycle_request());
         assert_eq!(
             core.next_event(),
             Some(RuntimeEvent::WallClockElapsed(Duration::from_secs(1)))
-        );
-        assert_eq!(core.next_event(), None);
-
-        core.sample_overlay_once_at(observed_after(woke_at, OVERLAY_TICK_INTERVAL))?;
-        assert_eq!(core.active_break, None);
-        assert_eq!(
-            core.next_event(),
-            Some(RuntimeEvent::WallClockElapsed(OVERLAY_TICK_INTERVAL))
         );
         assert_eq!(core.next_event(), Some(RuntimeEvent::BreakFinished));
         assert_eq!(core.next_event(), None);
@@ -2228,7 +2134,6 @@ mod tests {
         assert_eq!(
             daemon_messages(&output)?,
             vec![
-                DaemonMessage::PollActivity,
                 DaemonMessage::PollActivity,
                 DaemonMessage::FinishBreak { lock_after: false },
             ]
@@ -2298,7 +2203,6 @@ mod tests {
                 lock_after_break_requested: true,
                 finished: true,
             },
-            true,
         );
 
         assert_eq!(
@@ -2418,8 +2322,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_does_not_show_an_ended_or_deferred_break() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn restart_does_not_show_an_ended_break() -> Result<(), Box<dyn std::error::Error>> {
         let mut output = Vec::new();
         let mut core = MacOSHelperCore::new(
             HelperSession::new(Cursor::new(Vec::new()), &mut output),
@@ -2433,11 +2336,6 @@ mod tests {
         ));
 
         core.resume_after_restart_at(started_at.wall + Duration::from_mins(10));
-
-        if let Some(active_break) = core.active_break.as_mut() {
-            active_break.defer_finish(true);
-        }
-        core.resume_after_restart_at(started_at.wall + Duration::from_mins(1));
 
         assert!(core.take_failure().is_none());
         drop(core);
@@ -2487,6 +2385,45 @@ mod tests {
 
         assert!(core.take_failure().is_some());
         assert_eq!(core.active_break, None);
+    }
+
+    #[test]
+    fn ending_a_break_requests_a_helper_recycle_once() -> Result<(), Box<dyn std::error::Error>> {
+        let input = Cursor::new(
+            br#"{"type":"commandComplete","command":"finishBreak"}
+{"type":"commandComplete","command":"clearBreak"}"#
+                .to_vec(),
+        );
+        let mut output = Vec::new();
+        let mut core = MacOSHelperCore::new(
+            HelperSession::new(input, &mut output),
+            MacOSLock::PlatformDefault,
+        );
+        assert!(!core.take_recycle_request());
+
+        // No overlay is showing, so there is nothing to remove.
+        core.handle_command(BackendCommand::FinishBreak { lock_after: false });
+        assert!(!core.take_recycle_request());
+
+        core.active_break = Some(ActiveBreak::new(Duration::from_mins(5), false));
+        core.handle_command(BackendCommand::FinishBreak { lock_after: false });
+        assert!(core.take_recycle_request());
+        assert!(!core.take_recycle_request());
+
+        core.active_break = Some(ActiveBreak::new(Duration::from_mins(5), false));
+        core.handle_command(BackendCommand::ClearBreak);
+        assert!(core.take_recycle_request());
+
+        assert!(core.take_failure().is_none());
+        drop(core);
+        assert_eq!(
+            daemon_messages(&output)?,
+            vec![
+                DaemonMessage::FinishBreak { lock_after: false },
+                DaemonMessage::ClearBreak,
+            ]
+        );
+        Ok(())
     }
 
     #[test]

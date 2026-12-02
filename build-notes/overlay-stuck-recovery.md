@@ -187,3 +187,79 @@ input tap was ever released once a break started.
 
 - Consider surfacing watchdog firings as a user-visible notification so a
   recovered stuck overlay is diagnosable without reading stderr.
+
+## Root cause: window teardown is ignored while the display is asleep (2026-12-02)
+
+Everything above treated the symptom. The overlay stuck again on 2026-12-02 and
+this time the cause was reproduced.
+
+- Incident (macOS 26.6.2, 5-minute long break, no lock requested, times local):
+  overlay shown 13:05:26; lid closed 13:06:46; the countdown's last drawn frame
+  was about `0:05`, in a dark wake that ended 13:10:16; at the 13:10:57 dark
+  wake the deadline had passed with display off and session locked, Rust
+  deferred the finish and the deadline watchdog ran `clear()`; lid opened
+  13:12:59, unlocked 13:13:00, Rust sent the deferred `finishBreak` and the
+  helper had no windows left to close. The overlay window was still on screen.
+  Pointer, right-click and Touch ID lock all worked: the event tap was released
+  and nothing was hung. Both processes considered the break over.
+- Reproduction with a standalone Swift tool that mimics the overlay window
+  (no event tap) and logs `CGWindowListCopyWindowInfo` for its own pid:
+  - `orderOut` + `close` + dropping all references, with display asleep and
+    session locked (`pmset displaysleepnow`, and separately lid closed with a
+    dark wake): the window stayed listed for the pid at layer 1000,
+    `onscreen=1`, frozen on its last frame. 2 of 2 runs.
+  - Killing the process removed it immediately; nothing orphaned remained.
+  - `exit(0)` with display asleep and session locked removed it.
+  - Not established: whether display sleep or the lock alone is enough, and
+    exit inside a dark wake (two attempts got no dark wake before lid open).
+- So the helper cannot trust `clear()` to remove windows. The deferred finish
+  (`macos-locked-break-finish`) and all three watchdogs ended in that same
+  call.
+
+### Fix
+
+- `src/macos_helper.rs`: `MacOSHelperCore::recycle_requested` is set whenever a
+  break overlay ends (`finish_active_break_with_effective_lock` with an active
+  break, and `clear_break`). `run_actor` then calls `recycle_helper`: clean
+  `shutdown` (kill after 2s), `start_helper`, swap the session. `finishBreak` /
+  `clearBreak` are still sent first so the tap is released, the beep plays and
+  the lock request runs. A recycle does not count against the restart budget;
+  if the new helper fails to start, the error goes to `restart_helper`. A
+  recorded failure takes the restart path, which kills the helper anyway.
+- Deferred finish removed (`DeferredFinish` and its plumbing). A break that
+  reaches its deadline finishes at once whatever the lock state; if the sample
+  says the session is locked, the lock request is dropped.
+- Swift helper: zero-timer and deadline watchdogs removed. The heartbeat
+  watchdog stays as the one guard for "RustEyes alive but silent while input
+  is blocked", and now exits the helper instead of calling `clear()`; Rust
+  sees the closed pipe, restarts the helper and re-shows a running break.
+  `clear()` documents that window removal is best effort.
+- Also fixed two macOS-target lint errors that Linux `make check` cannot see
+  (unused `WarningColor` import in `macos_helper.rs`, `WarningColor::scaled`
+  unused off Linux).
+
+### Verification
+
+- `make check` passes (340 tests).
+- macOS-only code, from Linux as in `macos-helper-restart`: un-gated
+  `cargo test --lib macos_helper` passes (42 tests);
+  `cargo +1.96.0 clippy --target aarch64-apple-darwin --all-targets -- -D warnings`
+  is clean; `swiftc -parse` on `main.swift` passes.
+- Not yet run on a Mac (`make macos-helper-build` and the real behaviour):
+  1. Normal short break: clears at `0:00`, beep is heard (the helper exits
+     right after `NSSound.beep()`; if the beep is cut off, move it), the out
+     log shows `replaced macOS helper after the break ended`, the next break
+     still shows.
+  2. Start a short break, `pmset displaysleepnow`, wake after the break has
+     ended: no overlay. This failed before the fix.
+  3. Lid closed across the deadline, opened minutes later: no overlay.
+  4. Lock-after-break still locks; a break ending while locked does not lock
+     again.
+
+### Follow-up
+
+- Pre-break warning windows are cleared with the same `orderOut`/`close`.
+  They are click-through and now disappear at the next break's recycle, but a
+  warning cleared while the display is asleep can stay visible until then.
+- Recovery without a reboot on an old build: input still works, so
+  `pkill -f rusteyes-macos-helper` removes a stuck overlay.

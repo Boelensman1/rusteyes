@@ -1,5 +1,11 @@
 # macos-locked-break-finish
 
+> Superseded on 2026-12-02. The deferred finish worked around macOS ignoring
+> window teardown while the display is asleep and the session is locked. It was
+> removed when the helper started being replaced after every break; see "Root
+> cause" in `overlay-stuck-recovery.md`. `sessionLocked` is still reported and
+> now only suppresses a second lock request.
+
 ## Summary
 
 - Manual reproduction showed a macOS break overlay could remain visible when a

@@ -346,9 +346,16 @@
   instead of blocking the backend forever. A later wall-clock deadline
   watchdog (break end + 15s) releases the overlay even while RustEyes defers
   the finish for a locked session, which was the likely cause of a
-  closed-lid lock-after-break hang. Manual macOS verification of the
-  locked-lid zero-finish path, watchdogs, and wedge path is pending.
-- Completed `macos-locked-break-finish`: helper protocol version 9 activity
+  closed-lid lock-after-break hang. Root cause found on 2026-12-02: macOS
+  ignores `orderOut`/`close` while the display is asleep and the session is
+  locked, so every one of these layers ended in a call that left the window on
+  screen. The backend now replaces the helper process after every break finish
+  or clear, since process exit is what removes the windows. The zero-timer and
+  deadline watchdogs are removed; the heartbeat watchdog exits the helper
+  instead of clearing. Manual macOS verification of the recycle is pending.
+- Superseded `macos-locked-break-finish` (the deferred finish was removed in
+  `overlay-stuck-recovery`; a break that ends while locked now finishes at once
+  and only skips the lock request). Original step: helper protocol version 9 activity
   samples now include `sessionLocked` from `CGSessionCopyCurrentDictionary`.
   If a macOS break reaches zero while the session is locked, RustEyes keeps the
   break active in a deferred-finish state and waits for the first unlocked

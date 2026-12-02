@@ -43,3 +43,13 @@
 - Keep notes factual and concise; update them as implementation details change.
 - When something is done, update the progress file in ./build-notes/progress.md
 - Commit each completed step as its own focused git commit.
+
+## macOS Pitfalls
+
+- Do not rely on `NSWindow.orderOut`/`close` to remove a window: macOS ignores
+  them while the display is asleep and the session is locked, and the window
+  stays on screen until its process exits. Overlays end by replacing the
+  helper process. See `build-notes/overlay-stuck-recovery.md`.
+- `make check` on Linux does not compile `src/macos_helper.rs`. Check it with
+  the macOS-target clippy run and un-gated tests described in
+  `build-notes/macos-helper-restart.md`.
