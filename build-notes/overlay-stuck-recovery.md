@@ -263,3 +263,83 @@ this time the cause was reproduced.
   warning cleared while the display is asleep can stay visible until then.
 - Recovery without a reboot on an old build: input still works, so
   `pkill -f rusteyes-macos-helper` removes a stuck overlay.
+
+## If the overlay sticks again
+
+Short record of the 2026-12-02 investigation, for whoever picks this up.
+
+### Facts established
+
+- Break input blocking is the `CGEventTap`; the black window is only a picture.
+  Disabling the tap worked in the incident. Only the window removal failed.
+- In the stuck state both processes were healthy and considered the break
+  over. No hang, no crash report, no helper restart, no missed finish.
+- The countdown froze at the last frame drawn before the Mac went back to
+  sleep (`0:05`), not at the value when the lid closed. The helper keeps
+  drawing during dark wakes (Power Nap on, several dark wakes per 5 minutes).
+- The leftover window stays listed for the helper pid in
+  `CGWindowListCopyWindowInfo` at layer 1000, `onscreen=1`. It covers the Dock
+  and menu bar; the Dock shows only through Mission Control. It survives
+  lock and unlock. Killing the helper removes it.
+- When the overlay was created, AppKit logged `NSCGS` errors and
+  `cannot add handler to 2 from 2 - dropping` (QuartzCore) with a backtrace
+  through `_NSCGSTransaction` from the helper's `RunLoop.main.run()`. Not
+  shown to be related, but the helper is not a normal `NSApplication` (no
+  `NSApp.run()`, window work from GCD blocks), which is the first thing to
+  look at if window operations misbehave in an awake state too.
+- In the unified log the helper's `UIIntelligenceSupport` XPC session opens
+  when a window is shown and is cancelled when AppKit closes it. That gives
+  the time of every show and clear without RustEyes logging.
+
+### Ruled out
+
+- Helper or backend wedged (5s read timeout and restart path never triggered).
+- Runtime dropping the break, or a sync peer replacing it (peer was connected
+  and idle; no `ReplaceActiveBreak`).
+- An old build (helper binary contained all three watchdog strings).
+- Two RustEyes instances (one launchd job, one helper).
+- WindowServer or lock screen hang.
+
+### Not established
+
+- Whether display sleep alone or the lock alone makes `orderOut`/`close` a
+  no-op, and whether a retry after wake would work.
+- Whether process exit inside a dark wake removes the window (it does with
+  display asleep and locked; dark-wake timing could not be forced).
+- Whether running the helper as a proper `NSApplication` changes any of this.
+
+### What to check first
+
+1. Is it the same symptom? Pointer moves and typing blind works: leftover
+   window. Input dead: the tap is still installed, a different bug.
+2. `pgrep -fl rusteyes-macos-helper` and compare the pid's start time with the
+   break end. With the fix the helper is replaced at every break end, so a
+   helper older than the break end means the recycle did not happen. The out
+   log should say `replaced macOS helper after the break ended`.
+3. Dump windows at layer >= 1000 with their owner pid (the test tool does
+   this). An owner that is not the current helper means the old process did
+   not exit, or its window outlived it.
+4. `pkill -f rusteyes-macos-helper` to recover; note whether the window goes.
+
+### Data to collect
+
+- `~/Library/Logs/rusteyes.out.log` (INFO) and `rusteyes.err.log` (WARN and
+  helper stderr). Timestamps are UTC. The job is the launchd agent
+  `org.nix-community.home.rusteyes` with `RUST_LOG=info`.
+- `pmset -g log | grep -E "DarkWake|Wake from|Entering Sleep|Display is turned"`
+  for the period.
+- `log show --info --predicate 'process == "rusteyes-macos-helper" OR process == "loginwindow"'`
+  for the period. Unified log and both RustEyes logs survive a reboot.
+- `build-notes/overlay-ghost-window-test.md` is the prompt for the standalone
+  reproduction tool (close vs exit, logs the window list). Reproduction that
+  worked every time: run it in `close` mode, `pmset displaysleepnow` at once,
+  wake after the deadline.
+
+### Next options if the recycle is not enough
+
+- Take the overlay and tap down when the system is about to sleep or the
+  session locks, and show it again on wake if the break is still running, so
+  no window operation ever happens with the display off.
+- Give the overlay its own short-lived process per break, separate from the
+  long-lived activity helper.
+- Run the helper as a real `NSApplication`.
